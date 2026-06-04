@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pt
+*.pyc
+.env
+.DS_Store
+exports/videos/
+recordings/
+screenshots/

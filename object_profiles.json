@@ -1,0 +1,86 @@
+{
+  "earth": {
+    "title": "HOLOGRAPHIC EARTH",
+    "attributes": {
+      "RADIUS": "6,371 KM",
+      "ORBIT_SPEED": "107,200 KM/H",
+      "DISTANCE_SUN": "149.6M KM",
+      "POPULATION": "8.1 BILLION"
+    },
+    "description": "A real-time volumetric model of Earth showing active climate tracking, atmospheric vectors, and tectonic fault mapping.",
+    "use_case": "Macro environmental research, logistical flight corridor mapping, and global asset coordination.",
+    "fact": "Earth is the only known planetary body with active plate tectonics and liquid surface oceans."
+  },
+  "sword": {
+    "title": "PLASMA SWORD",
+    "attributes": {
+      "PLASMA_TEMP": "35,000 KELVIN",
+      "POWER_OUTPUT": "4.2 GIGAWATTS",
+      "BLADE_LENGTH": "1.1 METERS",
+      "MAGNET_FIELD": "0.85 TESLA"
+    },
+    "description": "A high-frequency tactical plasma blade constrained by a localized toroidal magnetic field emitter.",
+    "use_case": "Close-quarters structural breach containment and precision atomic thermal cutting.",
+    "fact": "Ionized hydrogen particles are magnetically accelerated through a closed feedback loop inside the hilt."
+  },
+  "car": {
+    "title": "HOVER CAR",
+    "attributes": {
+      "TOP_VELOCITY": "340 MPH",
+      "DRIVE_SYSTEM": "QUANTUM LOCK",
+      "POWER_CORE": "COLD FUSION",
+      "CHASSIS_MAT": "TITAN-AEROGEL"
+    },
+    "description": "A streamlined, autonomous urban hover vehicle using quantum-locking magnetic levitation.",
+    "use_case": "Intra-city rapid transport networks and executive autonomous air shuttle lanes.",
+    "fact": "Quantum locking allows the vehicle to float along pre-defined high-intensity magnetic road lines."
+  },
+  "drone": {
+    "title": "AI DRONE",
+    "attributes": {
+      "FLIGHT_TIME": "85 MINUTES",
+      "COMPUTE_POWER": "120 TOPS",
+      "CAMERA_SENS": "LIDAR / INFRA",
+      "PROPULSION": "JET TURBINE"
+    },
+    "description": "A fully autonomous surveillance quadcopter drone fitted with on-board computer vision classification nodes.",
+    "use_case": "Precision boundary mapping, agricultural monitoring, and search-and-rescue automation.",
+    "fact": "The drone runs a compressed neural net on-board, allowing real-time navigation in GPS-denied environments."
+  },
+  "ai_assistant": {
+    "title": "AI ASSISTANT (JARVIS CORE)",
+    "attributes": {
+      "CORE_MODEL": "SYNTHETIX-V5",
+      "COMPUTE_RATE": "4.8 EXAFLOPS",
+      "ARM_AXES": "DYNAMIC FLUID",
+      "HOVER_ALT": "0.6 METERS"
+    },
+    "description": "A floating mechanical companion module executing Stark OS voice heuristics, memory partitions, and visual diagnostics.",
+    "use_case": "Laboratory assistance, code compilation diagnostics, and spatial operating system telemetry.",
+    "fact": "Equipped with micro-thrusters and a gyro-stabilized core to maintain flat hover states during manipulation."
+  },
+  "cube": {
+    "title": "HYPERCUBE",
+    "attributes": {
+      "DIM_INDEX": "4D TESSERACT",
+      "MATRIX_CAP": "8.4 YOTTABYTES",
+      "ENCRYPT_CORE": "LAT-CRYPT V2",
+      "FREQUENCY": "720 GHZ"
+    },
+    "description": "A multi-dimensional volumetric data cube mapping high-density neural matrices and quantum encryption keys.",
+    "use_case": "Volumetric memory visualizing, quantum key cryptography, and server matrix indexing.",
+    "fact": "The model represents a 4-dimensional tesseract rotating through three-dimensional Cartesian space."
+  },
+  "planet": {
+    "title": "PLANET SATURN",
+    "attributes": {
+      "PLANET_RAD": "58,232 KM",
+      "MOONS_TRACK": "146 ACTIVE",
+      "RING_DIAM": "282,000 KM",
+      "DAY_LENGTH": "10H 33M"
+    },
+    "description": "A gaseous planet model displaying Saturn's atmospheric bands, ring dust systems, and orbital satellites.",
+    "use_case": "Astrophysics gravity modeling and stellar cartography navigation validation.",
+    "fact": "Saturn's rings are not solid, but are composed of billions of individual ice and rock particles."
+  }
+}
