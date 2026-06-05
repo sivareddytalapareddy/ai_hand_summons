@@ -1,107 +1,131 @@
 // ==========================================
-// STARK_OS v12.1 - GESTURE RECOGNITION ENGINE
+// STARK_OS v2.0 - PLANET MANIPULATION GESTURE ENGINE
+// 5 Core Gestures + Rebuild Gesture
 // ==========================================
 
 const StarkOSGestureEngine = {
-  // Moving history buffer for horizontal swipe detection
-  palmXHistory: [],
+  // Separate swipe history per hand instance
+  historyLeft: [],
+  historyRight: [],
+  lastSwipeTime: { left: 0, right: 0 },
+  SWIPE_COOLDOWN: 800,
 
-  // Helper to calculate Euclidean distance between two 3D landmarks
-  getDistance: function(pt1, pt2) {
-    return Math.sqrt(
-      Math.pow(pt1.x - pt2.x, 2) +
-      Math.pow(pt1.y - pt2.y, 2) +
-      Math.pow(pt1.z - pt2.z, 2)
-    );
+  // ---- Distance Helpers ----
+  getDistance(pt1, pt2) {
+    const dx = pt1.x - pt2.x;
+    const dy = pt1.y - pt2.y;
+    return Math.sqrt(dx * dx + dy * dy);
   },
 
-  // Helper to check if a finger is extended relative to the wrist
-  isFingerExtended: function(landmarks, tipIdx, pipIdx) {
+  get3DDistance(pt1, pt2) {
+    const dx = pt1.x - pt2.x;
+    const dy = pt1.y - pt2.y;
+    const dz = (pt1.z || 0) - (pt2.z || 0);
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  },
+
+  // ---- Palm Width (normalizer) ----
+  getPalmWidth(landmarks) {
+    return this.getDistance(landmarks[5], landmarks[17]);
+  },
+
+  // ---- Finger Extended Check (relative to knuckle, not wrist) ----
+  isFingerExtended(landmarks, tipIdx, mcpIdx) {
     const wrist = landmarks[0];
-    const distTip = this.getDistance(landmarks[tipIdx], wrist);
-    const distPip = this.getDistance(landmarks[pipIdx], wrist);
-    return distTip > distPip;
+    const tip = landmarks[tipIdx];
+    const mcp = landmarks[mcpIdx];
+    return this.getDistance(tip, wrist) > this.getDistance(mcp, wrist) * 1.1;
   },
 
-  // Primary Classification Function
-  classifyHand: function(landmarks) {
+  // ---- Thumb Extended Check ----
+  isThumbExtended(landmarks) {
+    return this.getDistance(landmarks[4], landmarks[2]) > 0.06;
+  },
+
+  // ---- Primary Classify Per Hand ----
+  classifyHand(landmarks, handSide) {
     if (!landmarks || landmarks.length < 21) return 'UNKNOWN';
 
-    // Calculate raw palm center X for swipe tracking
+    const palmWidth = this.getPalmWidth(landmarks);
     const wrist = landmarks[0];
-    const indexBase = landmarks[5];
-    const middleBase = landmarks[9];
-    const pinkyBase = landmarks[17];
-    const rawCenterX = (wrist.x + indexBase.x + middleBase.x + pinkyBase.x) / 4.0;
+    const rawCenterX = (wrist.x + landmarks[5].x + landmarks[9].x + landmarks[17].x) / 4.0;
+    const now = performance.now();
 
-    // Track history for swipe velocity (max 8 frames)
-    this.palmXHistory.push(rawCenterX);
-    if (this.palmXHistory.length > 8) {
-      this.palmXHistory.shift();
-    }
+    // Track per-hand history for swipes
+    const history = handSide === 'left' ? this.historyLeft : this.historyRight;
+    history.push({ x: rawCenterX, t: now });
+    if (history.length > 10) history.shift();
 
-    // Check Swipe triggers if history is full
-    if (this.palmXHistory.length >= 8) {
-      const deltaX = rawCenterX - this.palmXHistory[0];
-      const swipeThreshold = 0.18; // Normalized coordinate delta
+    // -- SWIPE detection: fast lateral motion over 200ms window --
+    if (history.length >= 5) {
+      const lastSwipe = this.lastSwipeTime[handSide] || 0;
+      if (now - lastSwipe > this.SWIPE_COOLDOWN) {
+        const recent = history.slice(-5);
+        const deltaX = recent[recent.length - 1].x - recent[0].x;
+        const deltaT = recent[recent.length - 1].t - recent[0].t;
 
-      if (deltaX > swipeThreshold) {
-        // Hand moved raw-left, which maps to user's left (mirrored)
-        this.palmXHistory = []; // Reset history to prevent duplicate triggers
-        return 'SWIPE_LEFT';
-      } else if (deltaX < -swipeThreshold) {
-        // Hand moved raw-right, which maps to user's right (mirrored)
-        this.palmXHistory = []; // Reset
-        return 'SWIPE_RIGHT';
+        if (deltaT < 300 && Math.abs(deltaX) > 0.14) {
+          this.lastSwipeTime[handSide] = now;
+          if (handSide === 'left') this.historyLeft = [];
+          else this.historyRight = [];
+
+          // Mirrored: raw leftward motion = user swiped right
+          return deltaX > 0 ? 'SWIPE_LEFT' : 'SWIPE_RIGHT';
+        }
       }
     }
 
-    // 1. Classify individual fingers
-    const indexExtended = this.isFingerExtended(landmarks, 8, 6);
-    const middleExtended = this.isFingerExtended(landmarks, 12, 10);
-    const ringExtended = this.isFingerExtended(landmarks, 16, 14);
-    const pinkyExtended = this.isFingerExtended(landmarks, 20, 18);
-    
-    const thumbKnuckleDist = this.getDistance(landmarks[4], landmarks[2]);
-    const thumbExtended = thumbKnuckleDist > 0.075;
+    // ---- Finger states ----
+    const indexExt  = this.isFingerExtended(landmarks, 8, 5);
+    const middleExt = this.isFingerExtended(landmarks, 12, 9);
+    const ringExt   = this.isFingerExtended(landmarks, 16, 13);
+    const pinkyExt  = this.isFingerExtended(landmarks, 20, 17);
+    const thumbExt  = this.isThumbExtended(landmarks);
 
-    // 2. Pinch Distance
-    const pinchDist = this.getDistance(landmarks[4], landmarks[8]);
-    const isPinching = pinchDist < 0.035;
+    // Pinch: thumb tip vs index tip, normalized by palm width
+    const pinchDist = this.get3DDistance(landmarks[4], landmarks[8]);
+    const normalizedPinch = palmWidth > 0 ? pinchDist / palmWidth : pinchDist;
+    const isPinching = normalizedPinch < 0.35;
 
-    // 3. Pose Decisions
-    
-    // PINCH: Thumb and Index tips touching
-    if (isPinching) {
-      return 'PINCH';
-    }
+    // ---- PINCH ----
+    if (isPinching) return 'PINCH';
 
-    // FIST: All 4 major fingers are folded
-    if (!indexExtended && !middleExtended && !ringExtended && !pinkyExtended) {
-      // Check Thumbs Up / Down within Fist configuration
-      if (thumbExtended) {
+    // ---- FIST: all 4 fingers folded ----
+    if (!indexExt && !middleExt && !ringExt && !pinkyExt) {
+      if (thumbExt) {
         const thumbTipY = landmarks[4].y;
         const thumbBaseY = landmarks[2].y;
-        
-        if (thumbTipY < thumbBaseY - 0.03) {
-          return 'THUMBS_UP';
-        } else if (thumbTipY > thumbBaseY + 0.03) {
-          return 'THUMBS_DOWN';
-        }
+        if (thumbTipY < thumbBaseY - 0.04) return 'THUMBS_UP';
+        if (thumbTipY > thumbBaseY + 0.04) return 'THUMBS_DOWN';
       }
       return 'FIST';
     }
 
-    // PEACE SIGN: Index and Middle extended, Ring and Pinky folded
-    if (indexExtended && middleExtended && !ringExtended && !pinkyExtended) {
-      return 'PEACE_SIGN';
-    }
+    // ---- OPEN PALM: all 4 fingers extended ----
+    if (indexExt && middleExt && ringExt && pinkyExt) return 'OPEN_PALM';
 
-    // OPEN PALM: All major fingers extended
-    if (indexExtended && middleExtended && ringExtended && pinkyExtended) {
-      return 'OPEN_PALM';
-    }
+    // ---- INDEX POINT: only index extended ----
+    if (indexExt && !middleExt && !ringExt && !pinkyExt) return 'INDEX_POINT';
+
+    // ---- PEACE SIGN ----
+    if (indexExt && middleExt && !ringExt && !pinkyExt) return 'PEACE_SIGN';
 
     return 'UNKNOWN';
+  },
+
+  // ---- Dual-hand gesture checks ----
+  isDualFist(handsData) {
+    return handsData.left.detected && handsData.right.detected &&
+           handsData.left.gesture === 'FIST' && handsData.right.gesture === 'FIST';
+  },
+
+  isDualOpenPalm(handsData) {
+    return handsData.left.detected && handsData.right.detected &&
+           handsData.left.gesture === 'OPEN_PALM' && handsData.right.gesture === 'OPEN_PALM';
+  },
+
+  isDualPinch(handsData) {
+    return handsData.left.detected && handsData.right.detected &&
+           handsData.left.gesture === 'PINCH' && handsData.right.gesture === 'PINCH';
   }
 };

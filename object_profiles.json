@@ -11,6 +11,18 @@
     "use_case": "Macro environmental research, logistical flight corridor mapping, and global asset coordination.",
     "fact": "Earth is the only known planetary body with active plate tectonics and liquid surface oceans."
   },
+  "mars": {
+    "title": "HOLOGRAPHIC MARS",
+    "attributes": {
+      "RADIUS": "3,389 KM",
+      "ORBIT_SPEED": "86,677 KM/H",
+      "DISTANCE_SUN": "227.9M KM",
+      "GRAVITY": "3.71 M/S²"
+    },
+    "description": "A real-time topographical model of Mars featuring Olympus Mons and polar ice cap mapping.",
+    "use_case": "Off-world colonization simulation and rover telemetry tracking.",
+    "fact": "Olympus Mons on Mars is the largest volcano in the solar system, three times the height of Mount Everest."
+  },
   "sword": {
     "title": "PLASMA SWORD",
     "attributes": {

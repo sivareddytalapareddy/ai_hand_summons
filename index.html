@@ -3,312 +3,122 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="AI Summons Objects Into My Hand - Stark_OS v1.2.1 interactive gesture-controlled AR workspace using MediaPipe Hands, Selfie Segmentation, Three.js, and YOLO11.">
-  <title>Tony Stark AR Interface | Stark_OS v1.2.1</title>
-  
-  <!-- Google Fonts: Orbitron for Sci-Fi HUD, Inter for high readability -->
+  <meta name="description" content="STARK_OS v2.0 — Cinematic gesture-controlled planetary manipulation. Hold planets in your hands.">
+  <title>STARK_OS v2.0 — Planet Manipulation</title>
+
+  <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600;700&family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
-  
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;600&family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+
   <!-- Core Styling -->
-  <link rel="stylesheet" href="style.css">
-  
-  <!-- MediaPipe Libraries via jsDelivr CDN -->
+  <link rel="stylesheet" href="style.css?v=304">
+
+  <!-- MediaPipe -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/face_detection.js" crossorigin="anonymous"></script>
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
-  
-  <!-- Three.js and Loaders via cdnjs and jsDelivr -->
+
+  <!-- Three.js -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js" crossorigin="anonymous"></script>
-  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/OBJLoader.js" crossorigin="anonymous"></script>
-  
-  <!-- Stark OS Custom Gesture Engine -->
-  <script src="gesture_engine.js"></script>
+
+  <!-- Three.js Post-Processing Bloom -->
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/EffectComposer.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/RenderPass.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/ShaderPass.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/CopyShader.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/shaders/LuminosityHighPassShader.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/postprocessing/UnrealBloomPass.js" crossorigin="anonymous"></script>
+
+  <!-- Gesture Engine -->
+  <script src="gesture_engine.js?v=304"></script>
 </head>
 <body>
 
-  <!-- Startup/Shutdown Overlay Screen (Upgrade 1) -->
-  <div id="startup-overlay" class="startup-overlay-screen">
+  <!-- ====== STARTUP SCREEN ====== -->
+  <div id="startup-overlay" class="startup-screen">
     <div class="startup-content">
-      <div class="startup-logo-ring"></div>
-      <h1 class="startup-title">STARK_OS // ARCH_v12.1</h1>
-      <p class="startup-subtitle">SECURE SPACIAL DIAGNOSTICS WORKSPACE</p>
-      <button class="startup-btn" onclick="startStarkOS()">INITIALIZE SYSTEM</button>
+      <div class="startup-ring-outer">
+        <div class="startup-ring-inner"></div>
+      </div>
+      <div class="startup-logo-text">STARK_OS</div>
+      <div class="startup-version">PLANET MANIPULATION SYSTEM · v2.0</div>
+      <div class="startup-tagline">Hold planets in your hands</div>
+      <button class="startup-btn" id="btn-initialize" onclick="startStarkOS()">
+        <span class="startup-btn-glow"></span>
+        INITIALIZE
+      </button>
     </div>
   </div>
 
-  <!-- Background Webcam Container -->
+  <!-- ====== CAMERA FEED (Background) ====== -->
   <div class="video-container">
-    <video id="webcam" autoplay playsinline muted style="display: none;"></video>
+    <video id="webcam" autoplay playsinline muted style="display:none;"></video>
     <canvas id="segmentation-canvas"></canvas>
   </div>
 
-  <!-- Three.js WebGL Rendering Canvas -->
+  <!-- ====== THREE.JS CANVAS ====== -->
   <canvas id="three-canvas"></canvas>
 
-  <!-- 2D Canvas for HUD/Scanning Bounding Boxes -->
+  <!-- ====== HUD CANVAS ====== -->
   <canvas id="hud-canvas"></canvas>
 
-  <!-- Holographic Grid Effect for Sci-Fi vibe -->
-  <div class="holo-grid"></div>
-  <div class="scanline"></div>
-  
-  <!-- Recording/Screenshot Flash overlay -->
+  <!-- ====== SCANLINE OVERLAY ====== -->
+  <div class="scanline-overlay"></div>
+
+  <!-- ====== FLASH OVERLAY ====== -->
   <div id="flash-overlay"></div>
 
-  <!-- Floating Dynamic Focus Zone warning indicator (Upgrade 2) -->
-  <div id="focus-warning" class="focus-zone-alert hidden">MOVE HAND INTO FRAME</div>
+  <!-- ====== ACTIVE EXPERIENCE UI ====== -->
+  <div id="experience-ui" class="experience-ui hidden">
 
-  <!-- Core User Interface HUD -->
-  <main class="hud-container hidden" id="hud-main-workspace">
-    
-    <!-- Top System Header -->
-    <header class="hud-header">
-      <div class="logo-area">
-        <div class="neon-pulse-ring"></div>
-        <h1 class="hud-title">SIVABUILDS // STARK_OS_v1.2.1 // ONLINE</h1>
-      </div>
-      
-      <!-- System Telemetry Stats -->
-      <div class="telemetry-bar">
-        <div class="telemetry-item" id="connection-status">
-          <span class="status-dot offline"></span>
-          <span class="telemetry-label">BACKEND:</span>
-          <span class="telemetry-value">DISCONNECTED</span>
-        </div>
-        <div class="telemetry-item" id="tracking-status">
-          <span class="status-dot warning"></span>
-          <span class="telemetry-label">HANDS:</span>
-          <span class="telemetry-value">SEARCHING...</span>
-        </div>
-        <div class="telemetry-item">
-          <span class="telemetry-label">FPS:</span>
-          <span class="telemetry-value" id="fps-value">00</span>
-        </div>
-        <div class="telemetry-item">
-          <span class="telemetry-label">LATENCY:</span>
-          <span class="telemetry-value" id="latency-value">-- ms</span>
-        </div>
-      </div>
-    </header>
-
-    <!-- Sidebar Summoning Dock & Creator Control -->
-    <section class="summon-dock" id="left-sidebar">
-      
-      <div class="dock-header">SUMMON PROTOCOL</div>
-      <div class="dock-buttons">
-        <button class="summon-btn active" id="btn-earth" onclick="summonObject('earth')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">HOLO-EARTH</span>
-        </button>
-        <button class="summon-btn" id="btn-sword" onclick="summonObject('sword')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">PLASMA SWORD</span>
-        </button>
-        <button class="summon-btn" id="btn-car" onclick="summonObject('car')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">HOVER CAR</span>
-        </button>
-        <button class="summon-btn" id="btn-drone" onclick="summonObject('drone')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">AI DRONE</span>
-        </button>
-        <button class="summon-btn" id="btn-ai_assistant" onclick="summonObject('ai_assistant')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">AI ASSISTANT</span>
-        </button>
-        <button class="summon-btn" id="btn-cube" onclick="summonObject('cube')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">HYPERCUBE</span>
-        </button>
-        <button class="summon-btn" id="btn-planet" onclick="summonObject('planet')">
-          <span class="btn-glow"></span>
-          <span class="btn-text">PLANET SATURN</span>
-        </button>
-      </div>
-
-      <!-- Custom File Uploader -->
-      <div class="file-uploader-container">
-        <label for="custom-file-input" class="upload-label">
-          <span class="upload-icon">📂</span>
-          <span>LOAD CUSTOM 3D (GLB/GLTF/OBJ)</span>
-        </label>
-        <input type="file" id="custom-file-input" accept=".glb,.gltf,.obj" style="display: none;">
-        <div id="file-upload-status" class="file-status">No file loaded</div>
-      </div>
-
-      <!-- Background Environment Swapper -->
-      <div class="environment-container">
-        <div class="dock-header" style="margin-top: 10px;">VIRTUAL ENVIRONMENT</div>
-        <select id="env-selector" onchange="changeEnvironment(this.value)">
-          <option value="none">WEBCAM PASS-THROUGH</option>
-          <option value="stark_lab">STARK LABORATORY</option>
-          <option value="command_center">COMMAND CENTER</option>
-          <option value="space_station">SPACE STATION</option>
-          <option value="cyberpunk">CYBERPUNK CITY</option>
-          <option value="ai_lab">AI RESEARCH LAB</option>
-          <option value="drone_center">DRONE OPS CENTER</option>
-        </select>
-      </div>
-
-      <!-- Content Creator Control Panel -->
-      <div class="creator-controls-container" id="creator-controls">
-        <div class="dock-header" style="margin-top: 10px;">CREATOR PROTOCOLS</div>
-        
-        <button class="creator-btn" id="btn-record" onclick="toggleRecording()">
-          <span class="record-dot"></span>
-          <span id="record-btn-text">START RECORDING</span>
-        </button>
-        
-        <div class="record-stats hidden" id="record-stats-hud">
-          <span class="rec-label">REC:</span>
-          <span class="rec-val" id="rec-duration">00:00</span>
-          <span class="rec-size" id="rec-size">0.0 MB</span>
-        </div>
-        
-        <button class="creator-btn action-btn" onclick="triggerScreenshot()">
-          <span>📸 TAKE SCREENSHOT</span>
-        </button>
-        
-        <button class="creator-btn spec-btn" id="btn-auto-demo" onclick="triggerAutoDemoMode()">
-          <span>🤖 RUN AUTO DEMO MODE</span>
-        </button>
-      </div>
-
-    </section>
-
-    <!-- AI Bounding Box HUD Stats (Floating labels) -->
-    <div id="scanner-hud" class="scanner-panel hidden">
-      <div class="scanner-header">YOLO11 COGNITIVE SCANNER</div>
-      <div class="scanner-body">
-        <div class="scanner-row">
-          <span class="scan-lbl">TARGET_CLASS:</span>
-          <span class="scan-val" id="scan-target">PLANET</span>
-        </div>
-        <div class="scanner-row">
-          <span class="scan-lbl">AI_CONFIDENCE:</span>
-          <span class="scan-val cyan-txt" id="scan-confidence">98.4%</span>
-        </div>
-        <div class="scanner-row">
-          <span class="scan-lbl">TRACKING_STATUS:</span>
-          <span class="scan-val pulse-green" id="scan-tracking-status">LOCKED</span>
-        </div>
-      </div>
-      <div class="scanner-laser-indicator"></div>
+    <!-- Planet Name Label (top center) -->
+    <div id="planet-label" class="planet-label">
+      <span id="planet-emoji" class="planet-emoji">🌍</span>
+      <span id="planet-name" class="planet-name">EARTH</span>
     </div>
 
-    <!-- Right Side HUD Panels Stack -->
-    <div class="right-hud-panel" id="right-panels">
-      
-      <!-- Stark OS Diagnostics & Telemetry Panel -->
-      <section class="knowledge-hud diagnostics-hud" id="diagnostics-panel">
-        <div class="panel-decorations">
-          <span class="corner top-left"></span>
-          <span class="corner top-right"></span>
-        </div>
-        <div class="panel-header">
-          <span class="header-indicator">●</span>
-          <h2>STARK OS DIAGNOSTICS</h2>
-        </div>
-        <div class="panel-body diagnostics-grid">
-          <div class="diag-item">
-            <span class="diag-label">DUAL HAND STATUS</span>
-            <span class="diag-value font-red" id="diag-dual-status">INACTIVE</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">LEFT HAND GESTURE</span>
-            <span class="diag-value" id="diag-gesture-left">NONE</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">RIGHT HAND GESTURE</span>
-            <span class="diag-value" id="diag-gesture-right">NONE</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">SPATIAL SCALE</span>
-            <span class="diag-value" id="diag-scale">1.00x</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">SPATIAL ROTATION</span>
-            <span class="diag-value" id="diag-rotation">0.0°</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">TRACK CONFIDENCE</span>
-            <span class="diag-value green-txt" id="diag-confidence">95.0%</span>
-          </div>
-          <div class="diag-item">
-            <span class="diag-label">SCREENSHOTS</span>
-            <span class="diag-value" id="diag-screenshots-count">0 SAVED</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- AI Knowledge Panel -->
-      <section class="knowledge-hud" id="knowledge-panel">
-        <div class="panel-decorations">
-          <span class="corner bottom-left"></span>
-          <span class="corner bottom-right"></span>
-        </div>
-        <div class="panel-header">
-          <span class="header-indicator">●</span>
-          <h2>AI KNOWLEDGE MODULE // SPECIFICATIONS</h2>
-        </div>
-        <div class="panel-body">
-          <div class="info-block">
-            <span class="info-label">OBJECT IDENTIFIER</span>
-            <h3 id="obj-title" class="obj-name">HOLOGRAPHIC EARTH</h3>
-          </div>
-          
-          <div id="obj-spec-grid" class="spec-grid">
-            <div class="spec-cell"><span class="spec-lbl">RADIUS</span><span class="spec-val" id="spec-1">6,371 KM</span></div>
-            <div class="spec-cell"><span class="spec-lbl">ORBIT</span><span class="spec-val" id="spec-2">107,200 KM/H</span></div>
-            <div class="spec-cell"><span class="spec-lbl">DIST</span><span class="spec-val" id="spec-3">149M KM</span></div>
-            <div class="spec-cell"><span class="spec-lbl">POP</span><span class="spec-val" id="spec-4">8.1 BILLION</span></div>
-          </div>
-          
-          <div class="info-block">
-            <span class="info-label">SYSTEM DESCRIPTION</span>
-            <p id="obj-description" class="typewriter-text">Establishing neural connection to object telemetry...</p>
-          </div>
-          
-          <div class="info-block">
-            <span class="info-label">TACTICAL USE CASE</span>
-            <p id="obj-use-case" class="typewriter-text">Waiting for summons coordinate lock...</p>
-          </div>
-          
-          <div class="info-block">
-            <span class="info-label">COGNITIVE INTERESTING FACT</span>
-            <p id="obj-fact" class="typewriter-text">Awaiting hand landmark initialization.</p>
-          </div>
-        </div>
-        <div class="panel-header" style="border-top:1px solid rgba(0,229,255,0.15); border-bottom:none; padding-top:10px;">
-          <span class="footer-tag">SECURE FEED // DATA ENCRYPTED</span>
-        </div>
-      </section>
-      
+    <!-- Hand Guide (shows when no hands detected) -->
+    <div id="hand-guide" class="hand-guide hidden">
+      <div class="hand-guide-icon">✋</div>
+      <div class="hand-guide-text">RAISE YOUR HANDS</div>
     </div>
 
-    <!-- Bottom Control Settings Toolbar -->
-    <footer class="hud-footer">
-      <div class="footer-control-group">
-        <!-- View Mode Selector Button Group (Upgrade 3 & 12) -->
-        <button class="footer-btn active" id="btn-mode-content" onclick="setHUDMode('content')">CONTENT MODE</button>
-        <button class="footer-btn" id="btn-mode-interview" onclick="setHUDMode('interview')">INTERVIEW MODE</button>
-        <button class="footer-btn" id="btn-mode-developer" onclick="setHUDMode('developer')">DEV MODE</button>
-      </div>
+    <!-- Gesture Hint (bottom center, auto-hides) -->
+    <div id="gesture-hint" class="gesture-hint">
+      <div id="gesture-hint-text" class="gesture-hint-text">PINCH BOTH HANDS TO SUMMON</div>
+    </div>
 
-      <div class="footer-api-settings">
-        <!-- Session Stop Trigger (Upgrade 1) -->
-        <button class="footer-btn action-btn" id="btn-system-stop" onclick="stopStarkOS()" style="margin-right: 15px;">SHUTDOWN SYSTEM</button>
-        <input type="password" id="gemini-api-key" placeholder="GEMINI API KEY" autocomplete="off">
-        <button class="footer-btn action-btn" onclick="saveApiKey()">SAVE KEY</button>
-      </div>
-    </footer>
+    <!-- Recording button (bottom right) -->
+    <div class="record-corner">
+      <button id="btn-record" class="record-btn" onclick="toggleRecording()">
+        <span class="record-dot" id="record-dot"></span>
+        <span id="record-label">REC</span>
+      </button>
+      <div id="rec-timer" class="rec-timer hidden">00:00</div>
+    </div>
 
-  </main>
+    <!-- AR Showcase button (bottom right, above screenshot) -->
+    <button class="showcase-btn" id="btn-ar-showcase" onclick="toggleARShowcase()" title="AR Showcase Mode">
+      <div class="showcase-btn-ring">🎬</div>
+      <span class="showcase-btn-label">SHOWCASE</span>
+    </button>
 
-  <!-- Script Injection -->
-  <script src="main.js"></script>
+    <!-- Screenshot button -->
+    <button class="screenshot-btn" id="btn-screenshot" onclick="triggerScreenshot()" title="Take Screenshot">
+      📸
+    </button>
+
+  </div>
+
+  <!-- AR Showcase Active Badge (top right, outside experience-ui so always visible when active) -->
+  <div id="showcase-active-badge" class="showcase-active-badge">
+    <div class="showcase-badge-dot"></div>
+    <span class="showcase-badge-text">AR SHOWCASE</span>
+  </div>
+
+  <!-- Script -->
+  <script src="main.js?v=304"></script>
 </body>
 </html>

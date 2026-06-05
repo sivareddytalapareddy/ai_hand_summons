@@ -1,2162 +1,1879 @@
 // =============================================================
-// STARK_OS v1.2.1 - CORE CONTROL & REFINEMENT CORE
-// AI Summons Objects Into My Hand
+// STARK_OS v2.0 — PLANET MANIPULATION SYSTEM
+// Cinematic Gesture-Controlled Planetary Experience
 // =============================================================
 
-// HTML elements
-let webcamElement;
-let threeCanvas;
-let hudCanvas;
-let hudCtx;
-let segCanvas;
-let segCtx;
-let cameraTracker;
-let handsTracker;
-let selfieSegmentation;
+// ── Canvas / DOM ────────────────────────────────────────────
+let webcamElement, threeCanvas, hudCanvas, hudCtx, segCanvas, segCtx;
 
-// Three.js Core Variables
-let scene, camera, renderer;
-let activeHologramGroup = null; 
-let hologramPivot = null;       
-let particleSystem = null;     
-let gridHelper = null;         
-let lightAmbient, lightPoint, lightDir;
+// ── Three.js Core ────────────────────────────────────────────
+let scene, camera, renderer, composer;
+let hologramPivot = null;
+let activePlanetGroup = null;
+let occlusionGroup = null;
 
-// System control states (Upgrade 1)
+// ── Particle System ──────────────────────────────────────────
+let planetParticles = null;   // Main orbit/burst/gather particles
+let handParticles = null;     // Particles emitting from hand
+
+// ── MediaPipe Trackers ───────────────────────────────────────
+let cameraTracker = null;
+let handsTracker = null;
+let faceTracker = null;
+let selfieSegmentation = null;
+let faceBoundingBox = null;
+
+// ── System State ─────────────────────────────────────────────
 let starkOSRunning = false;
-let summonedClass = 'earth';
-let activeDetection = null;
-let lastInferenceTime = 0;
-let frameCount = 0;
-let lastFpsTime = 0;
-let fps = 0;
-let wsConnection = null;
-let inferenceMode = 'backend'; 
-let showLandmarks = false; // Default false in Content Mode (Upgrade 3 & 11)
-let hudMode = 'content';   // 'content', 'interview', or 'developer'
-
-// Dual Hand Tracking & State Telemetry
 let isHandDetected = false;
-let handsData = {
-  left: { detected: false, landmarks: null, gesture: 'NONE', smoothedPos: new THREE.Vector3(), smoothedNormal: new THREE.Vector3(0,1,0), smoothedUp: new THREE.Vector3(0,0,1), smoothedPalmWidth: 0.15, isPinching: false, pinchStartVal: 0 },
-  right: { detected: false, landmarks: null, gesture: 'NONE', smoothedPos: new THREE.Vector3(), smoothedNormal: new THREE.Vector3(0,1,0), smoothedUp: new THREE.Vector3(0,0,1), smoothedPalmWidth: 0.15, isPinching: false, pinchStartVal: 0 }
-};
-
-// Refined EMA Coefficients for lock stability (Upgrade 7)
-const EMA_POS_ALPHA = 0.18;   // Smooth translation
-const EMA_ROT_ALPHA = 0.15;   // Smooth rotation
-const EMA_WIDTH_ALPHA = 0.20; // Smooth dynamic scaling
 let isFirstFrame = true;
 
-// Interactive states
-let objectGrabbed = false;
-let grabOffset = new THREE.Vector3(0, 1.2, 0);
-let targetGrabPos = new THREE.Vector3();
+// ── Planet Library ────────────────────────────────────────────
+const PLANET_LIST = [
+  { key: 'earth',   emoji: '🌍', name: 'EARTH' },
+  { key: 'mars',    emoji: '🔴', name: 'MARS' },
+  { key: 'saturn',  emoji: '🪐', name: 'SATURN' },
+  { key: 'moon',    emoji: '🌕', name: 'MOON' },
+  { key: 'neptune', emoji: '🟦', name: 'NEPTUNE' },
+  { key: 'sun',     emoji: '☀️', name: 'SUN' },
+];
+let currentPlanetIndex = 0;
+let activePlanetKey = 'earth';
+
+// ── Gesture State ─────────────────────────────────────────────
+let handsData = {
+  left:  { detected: false, landmarks: null, gesture: 'NONE',
+           smoothedPos: new THREE.Vector3(), smoothedNormal: new THREE.Vector3(0,1,0),
+           smoothedUp: new THREE.Vector3(0,1,0), smoothedPalmWidth: 0.15 },
+  right: { detected: false, landmarks: null, gesture: 'NONE',
+           smoothedPos: new THREE.Vector3(), smoothedNormal: new THREE.Vector3(0,1,0),
+           smoothedUp: new THREE.Vector3(0,1,0), smoothedPalmWidth: 0.15 }
+};
+
+// EMA smoothing coefficients
+const EMA_POS   = 0.12;
+const EMA_ROT   = 0.08;
+const EMA_WIDTH = 0.08;
+
+// ── Planet Interaction State ──────────────────────────────────
+let planetExists = false;
+let persistentScale = 1.0;          // Never resets
+let planetYaw = 0;
+let planetPitch = 0;
+let planetAnchorOffset = new THREE.Vector3(0, 1.4, 0);
+
+// Scale gesture
 let scaleModeActive = false;
-let initialTwoHandDist = 1.0;
-let initialHoloScale = 1.0;
-let hologramYawOffset = 0;
-let hologramPitchOffset = 0;
+let scaleInitialDist = 1.0;
+let scaleInitialVal = 1.0;
 
-// Virtual Environment & Background replacement
-let activeBackground = 'none';
-let backgroundImages = {};
+// Rotation gesture (index point)
+let prevIndexPos = null;
+let indexRotActive = false;
 
-// Screen Recording System
+// Swipe
+let lastSwipeTime = 0;
+const SWIPE_COOLDOWN = 1200;
+
+// Burst/Reform state
+let particleMode = 'orbit';  // 'orbit' | 'burst' | 'gather' | 'hand_emit'
+let burstActive = false;
+let gatherActive = false;
+let dualFistDebounce = false;
+let dualPalmDebounce = false;
+let gestureDebounceTimers = {};
+
+// Dual pinch spawn
+let dualPinchHeld = false;
+let dualPinchStartTime = 0;
+const DUAL_PINCH_SPAWN_HOLD = 400; // ms hold before spawn
+
+// ── Recording State ───────────────────────────────────────────
 let mediaRecorder = null;
 let recordedChunks = [];
 let recordingActive = false;
 let recordStartTime = 0;
 let recordTimerInterval = null;
-let screenshotsCount = 0;
 
-// Auto Demo System State
-let autoDemoActive = false;
-let autoDemoTimer = null;
+// ── HUD ───────────────────────────────────────────────────────
+let hudPulseAlpha = 0;
+let isScreenshotFlashActive = false;
+let currentCrop = { x: 0, y: 0, w: 1, h: 1 };
+let targetCrop  = { x: 0, y: 0, w: 1, h: 1 };
 
-// Stark OS profiles caching
-let objectProfiles = {};
+// ── Hint System ───────────────────────────────────────────────
+let hintTimeout = null;
+let hintFadeTimeout = null;
+const HINTS = [
+  'PINCH BOTH HANDS TO SUMMON',
+  'SPREAD HANDS APART TO SCALE',
+  'POINT INDEX TO ROTATE',
+  'SWIPE OPEN PALM TO CHANGE PLANET',
+  'BOTH FISTS TO BURST · BOTH PALMS TO REFORM',
+];
+let hintIndex = 0;
 
-// -------------------------------------------------------------
-// SESSION CONTROL SYSTEM (UPGRADE 1)
-// -------------------------------------------------------------
+// =============================================================
+// SESSION CONTROL
+// =============================================================
 function startStarkOS() {
   if (starkOSRunning) return;
-  
-  // Hide startup landing page, show workspace
-  document.getElementById('startup-overlay').classList.add('hidden');
-  document.getElementById('hud-main-workspace').classList.remove('hidden');
-  
   starkOSRunning = true;
   isFirstFrame = true;
-  
-  // Initialize tracking
+
+  document.getElementById('startup-overlay').classList.add('hidden');
+  document.getElementById('experience-ui').classList.remove('hidden');
+
   initWebcamAndTracking();
-  initWebSocket();
-  
-  triggerHUDNotification("STARK OS ONLINE");
+  cycleHint();
 }
 
-function stopStarkOS() {
-  if (!starkOSRunning) return;
-  
-  starkOSRunning = false;
-  
-  // Show startup landing overlay, hide workspace
-  document.getElementById('startup-overlay').classList.remove('hidden');
-  document.getElementById('hud-main-workspace').classList.add('hidden');
-  
-  // Stop recording if active
-  if (recordingActive) {
-    toggleRecording();
-  }
-  
-  // Stop camera tracks
-  if (webcamElement && webcamElement.srcObject) {
-    webcamElement.srcObject.getTracks().forEach(track => track.stop());
-    webcamElement.srcObject = null;
-  }
-  
-  // Stop camera helpers
-  if (cameraTracker) {
-    cameraTracker.stop();
-  }
-  
-  // Close WebSockets
-  if (wsConnection) {
-    wsConnection.close();
-    wsConnection = null;
-  }
-  
-  // Clear Active Hologram meshes
-  if (activeHologramGroup) {
-    activeHologramGroup.clear();
-  }
-  
-  // Clear canvases
-  hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
-  segCtx.clearRect(0, 0, segCanvas.width, segCanvas.height);
-  
-  triggerHUDNotification("STARK OS OFFLINE");
-}
-
-// -------------------------------------------------------------
-// INITIALIZATION LIFE CYCLE
-// -------------------------------------------------------------
+// =============================================================
+// INITIALIZATION
+// =============================================================
 window.addEventListener('load', () => {
   initUI();
   initThree();
-  loadProfiles();
-  preloadBackgrounds();
-  
-  // Start the main render loop
   animate();
-  
-  // Start in default Content Mode styling (landmarks hidden)
-  setHUDMode('content');
 });
 
 function initUI() {
   webcamElement = document.getElementById('webcam');
-  threeCanvas = document.getElementById('three-canvas');
-  hudCanvas = document.getElementById('hud-canvas');
-  hudCtx = hudCanvas.getContext('2d');
-  
-  segCanvas = document.getElementById('segmentation-canvas');
-  segCtx = segCanvas.getContext('2d');
-  
+  threeCanvas   = document.getElementById('three-canvas');
+  hudCanvas     = document.getElementById('hud-canvas');
+  hudCtx        = hudCanvas.getContext('2d');
+  segCanvas     = document.getElementById('segmentation-canvas');
+  segCtx        = segCanvas.getContext('2d');
+
   resizeCanvases();
   window.addEventListener('resize', resizeCanvases);
-  
-  const fileInput = document.getElementById('custom-file-input');
-  fileInput.addEventListener('change', handleCustomModelUpload);
-  
-  const savedKey = localStorage.getItem('gemini_api_key');
-  if (savedKey) {
-    document.getElementById('gemini-api-key').value = savedKey;
-  }
+  updatePlanetLabel();
 }
 
 function resizeCanvases() {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  hudCanvas.width  = w;
+  hudCanvas.height = h;
+  segCanvas.width  = w;
+  segCanvas.height = h;
   if (renderer) {
-    renderer.setSize(width, height);
-    camera.aspect = width / height;
+    renderer.setSize(w, h);
+    camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    if (composer) composer.setSize(w, h);
   }
-  
-  hudCanvas.width = width;
-  hudCanvas.height = height;
-  segCanvas.width = width;
-  segCanvas.height = height;
 }
 
-function preloadBackgrounds() {
-  const envs = ['stark_lab', 'command_center', 'space_station', 'cyberpunk', 'ai_lab', 'drone_center'];
-  envs.forEach(env => {
-    const img = new Image();
-    img.src = `backgrounds/${env}.jpg`;
-    backgroundImages[env] = img;
-  });
-}
-
-function loadProfiles() {
-  fetch('/api/profiles')
-    .then(res => res.json())
-    .then(data => {
-      objectProfiles = data;
-      displayObjectFacts(summonedClass, objectProfiles[summonedClass]);
-    })
-    .catch(err => {
-      console.warn("Failed to load profiles.json, falling back to local profiles database: ", err);
-      objectProfiles = LOCAL_FACTS;
-    });
-}
-
-// -------------------------------------------------------------
-// THREE.JS HOLOGRAPHIC RENDERING SCENE
-// -------------------------------------------------------------
+// =============================================================
+// THREE.JS SCENE
+// =============================================================
 function initThree() {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  
-  scene = new THREE.Scene();
-  
-  camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 1000);
+  const w = window.innerWidth, h = window.innerHeight;
+
+  scene  = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(50, w / h, 0.1, 1000);
   camera.position.set(0, 0, 18);
-  
-  renderer = new THREE.WebGLRenderer({
-    canvas: threeCanvas,
-    alpha: true,
-    antialias: true,
-    preserveDrawingBuffer: true
-  });
-  renderer.setSize(width, height);
+
+  renderer = new THREE.WebGLRenderer({ canvas: threeCanvas, alpha: true, antialias: true, preserveDrawingBuffer: true });
+  renderer.setSize(w, h);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = true;
-  
-  lightAmbient = new THREE.AmbientLight(0x0f3b5c, 1.4);
-  scene.add(lightAmbient);
-  
-  lightPoint = new THREE.PointLight(0x00e5ff, 5, 40);
-  lightPoint.position.set(0, 5, 5);
-  scene.add(lightPoint);
-  
-  lightDir = new THREE.DirectionalLight(0xffffff, 1.2);
-  lightDir.position.set(5, 10, 7);
-  scene.add(lightDir);
-  
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.2;
+  // Fully transparent clear so camera canvas shows through
+  renderer.setClearColor(0x000000, 0);
+
+  // Bloom post-processing
+  // The EffectComposer creates an opaque internal RenderTarget by default
+  // which makes the canvas solid black, hiding the camera feed.
+  // Fix: pass an alpha-enabled RenderTarget to the composer.
+  try {
+    const renderPass = new THREE.RenderPass(scene, camera);
+    const bloomPass  = new THREE.UnrealBloomPass(new THREE.Vector2(w, h), 1.2, 0.4, 0.7);
+    bloomPass.threshold = 0.1;
+    bloomPass.strength  = 1.2;
+    bloomPass.radius    = 0.7;
+
+    // Alpha-preserving render target
+    const composerRT = new THREE.WebGLRenderTarget(w, h, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.HalfFloatType,
+      alpha: true
+    });
+    composer = new THREE.EffectComposer(renderer, composerRT);
+    composer.setSize(w, h);
+    composer.addPass(renderPass);
+    composer.addPass(bloomPass);
+  } catch(e) {
+    console.warn('Bloom unavailable, using direct render:', e);
+    composer = null;
+  }
+
+  // Lighting
+  scene.add(new THREE.AmbientLight(0x0a1428, 3.0));
+  const sunLight = new THREE.DirectionalLight(0xffffff, 3.0);
+  sunLight.position.set(8, 12, 8);
+  scene.add(sunLight);
+  const fillLight = new THREE.PointLight(0x002244, 4, 50);
+  fillLight.position.set(-6, 0, 6);
+  scene.add(fillLight);
+
+  // Hologram pivot
   hologramPivot = new THREE.Group();
   scene.add(hologramPivot);
-  
-  gridHelper = new THREE.GridHelper(8, 20, 0x00e5ff, 0x005577);
-  gridHelper.position.y = -2;
-  gridHelper.material.opacity = 0.25;
-  gridHelper.material.transparent = true;
-  hologramPivot.add(gridHelper);
-  
-  // Build particle emitter with reduced count (Upgrade 4)
-  buildParticleEmitter();
-  summonObject('earth');
+
+  // Occlusion cylinders for hand depth
+  occlusionGroup = new THREE.Group();
+  const occMat = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true });
+  for (let i = 0; i < 21; i++) {
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.5, 8), occMat);
+    m.rotation.x = Math.PI / 2;
+    occlusionGroup.add(m);
+  }
+  scene.add(occlusionGroup);
+
+  // Background starfield
+  initStarfield();
+
+  // Build particle system
+  buildParticleSystem();
+
+  // Load default planet
+  spawnPlanet('earth', false);
 }
 
-// Throttled Particle System (Reduced by 80% to prevent clutter - Upgrade 4)
-function buildParticleEmitter() {
-  const particleCount = 45; // Subtle energy effects
-  const geometry = new THREE.BufferGeometry();
-  const positions = new Float32Array(particleCount * 3);
-  const velocities = [];
-  
-  for (let i = 0; i < particleCount; i++) {
-    // Spatial layout
-    const theta = Math.random() * Math.PI * 2;
-    const r = Math.random() * 1.8;
-    positions[i * 3] = r * Math.cos(theta);
-    positions[i * 3 + 1] = (Math.random() - 0.5) * 2.0;
-    positions[i * 3 + 2] = r * Math.sin(theta);
-    
-    velocities.push({
-      x: (Math.random() - 0.5) * 0.01,
-      y: Math.random() * 0.04 + 0.015,
-      z: (Math.random() - 0.5) * 0.01
-    });
+// =============================================================
+// PLANET BUILDERS
+// =============================================================
+function spawnPlanet(key, animate = true) {
+  activePlanetKey = key;
+
+  if (activePlanetGroup) {
+    hologramPivot.remove(activePlanetGroup);
+    disposeHierarchy(activePlanetGroup);
+    activePlanetGroup = null;
   }
-  
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  
+
+  activePlanetGroup = new THREE.Group();
+  hologramPivot.add(activePlanetGroup);
+  activePlanetGroup.position.copy(planetAnchorOffset);
+
+  switch (key) {
+    case 'earth':   buildEarth();   break;
+    case 'mars':    buildMars();    break;
+    case 'saturn':  buildSaturn();  break;
+    case 'moon':    buildMoon();    break;
+    case 'neptune': buildNeptune(); break;
+    case 'sun':     buildSun();     break;
+  }
+
+  planetExists = true;
+  updatePlanetLabel();
+
+  if (animate) triggerSpawnAnim();
+  else { hologramPivot.visible = true; }
+
+  setParticleMode('orbit');
+}
+
+function buildEarth() {
+  const TL = new THREE.TextureLoader();
+  // Local textures — no CORS issues
+  const earthTex = TL.load('assets/earth-blue-marble.jpg');
+  const bumpTex  = TL.load('assets/earth-topology.png');
+  const waterTex = TL.load('assets/earth-water.png');
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.2, 64, 64),
+    new THREE.MeshStandardMaterial({ map: earthTex, bumpMap: bumpTex, bumpScale: 0.06,
+      roughnessMap: waterTex, roughness: 0.75, metalness: 0.05 })
+  );
+  activePlanetGroup.add(surf);
+
+  // Cloud layer — try local first, gracefully skip if missing
+  const cloudTex = TL.load('assets/earth-clouds.png',
+    undefined, undefined,
+    () => console.info('Cloud texture unavailable — skipping clouds layer')
+  );
+  const clouds = new THREE.Mesh(
+    new THREE.SphereGeometry(1.225, 64, 64),
+    new THREE.MeshStandardMaterial({ map: cloudTex, transparent: true, opacity: 0.65,
+      blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  activePlanetGroup.add(clouds);
+
+  // Atmosphere glow
+  const atmos = buildAtmosphere(1.38, 0x1a88ff, 0.18);
+  activePlanetGroup.add(atmos);
+
+  // Energy ring
+  const ring = buildEnergyRing(1.7, 0x00aaff);
+  activePlanetGroup.add(ring);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y   = t * 0.12;
+    clouds.rotation.y = t * 0.15;
+    ring.rotation.z   = t * 0.3;
+    ring.rotation.x   = Math.PI / 2 + Math.sin(t * 0.5) * 0.1;
+    const s = 1 + Math.sin(t * 1.5) * 0.015;
+    atmos.scale.set(s, s, s);
+  };
+}
+
+function buildMars() {
   const canvas = document.createElement('canvas');
-  canvas.width = 16;
-  canvas.height = 16;
+  canvas.width = 1024; canvas.height = 512;
   const ctx = canvas.getContext('2d');
-  const grad = ctx.createRadialGradient(8, 8, 0, 8, 8, 8);
-  grad.addColorStop(0, 'rgba(0, 229, 255, 0.9)');
-  grad.addColorStop(1, 'rgba(0, 229, 255, 0)');
+
+  // Mars base
+  const grad = ctx.createLinearGradient(0, 0, 1024, 512);
+  grad.addColorStop(0, '#8B2500');
+  grad.addColorStop(0.3, '#c1440e');
+  grad.addColorStop(0.6, '#b7410e');
+  grad.addColorStop(1, '#6e1a00');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 16, 16);
-  const texture = new THREE.CanvasTexture(canvas);
-  
-  const material = new THREE.PointsMaterial({
-    color: 0x00e5ff,
-    size: 0.28,
+  ctx.fillRect(0, 0, 1024, 512);
+
+  // Craters and dust
+  for (let i = 0; i < 3000; i++) {
+    const r = Math.random();
+    ctx.beginPath();
+    ctx.fillStyle = r > 0.5
+      ? `rgba(0,0,0,${Math.random() * 0.2})`
+      : `rgba(255,120,60,${Math.random() * 0.12})`;
+    const x = Math.random() * 1024, y = Math.random() * 512;
+    const rad = Math.random() * 14;
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Polar caps
+  ctx.fillStyle = 'rgba(240,230,220,0.85)';
+  ctx.fillRect(0, 0, 1024, 18);
+  ctx.fillRect(0, 494, 1024, 18);
+
+  const marsTex = new THREE.CanvasTexture(canvas);
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.15, 64, 64),
+    new THREE.MeshStandardMaterial({ map: marsTex, bumpMap: marsTex, bumpScale: 0.05,
+      roughness: 0.9, metalness: 0.02 })
+  );
+  activePlanetGroup.add(surf);
+
+  const atmos = buildAtmosphere(1.28, 0xff4400, 0.16);
+  activePlanetGroup.add(atmos);
+
+  const ring = buildEnergyRing(1.65, 0xff5522);
+  activePlanetGroup.add(ring);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y = t * 0.1;
+    ring.rotation.z = -t * 0.25;
+    const s = 1 + Math.sin(t * 1.2) * 0.012;
+    atmos.scale.set(s, s, s);
+  };
+}
+
+function buildSaturn() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  // Saturn bands
+  const bands = [
+    '#e8c87a','#d4a843','#e8d090','#c9963c',
+    '#f0d870','#c4893a','#e2c060','#dab55a'
+  ];
+  const bh = 256 / bands.length;
+  bands.forEach((c, i) => {
+    const g = ctx.createLinearGradient(0, i * bh, 0, (i+1)*bh);
+    g.addColorStop(0, c);
+    g.addColorStop(0.5, shadeColor(c, 15));
+    g.addColorStop(1, c);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, i * bh, 512, bh);
+  });
+
+  // Storm spots
+  for (let i = 0; i < 12; i++) {
+    ctx.beginPath();
+    ctx.ellipse(Math.random()*512, Math.random()*256, 20+Math.random()*30, 8+Math.random()*10, 0, 0, Math.PI*2);
+    ctx.fillStyle = `rgba(180,130,40,${0.3+Math.random()*0.3})`;
+    ctx.fill();
+  }
+
+  const saturnTex = new THREE.CanvasTexture(canvas);
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.1, 64, 64),
+    new THREE.MeshStandardMaterial({ map: saturnTex, roughness: 0.7, metalness: 0.0 })
+  );
+  activePlanetGroup.add(surf);
+
+  // Ring system
+  const ringCanvas = document.createElement('canvas');
+  ringCanvas.width = 512; ringCanvas.height = 8;
+  const rCtx = ringCanvas.getContext('2d');
+  const ringGrad = rCtx.createLinearGradient(0, 0, 512, 0);
+  ringGrad.addColorStop(0, 'rgba(230,200,140,0)');
+  ringGrad.addColorStop(0.1, 'rgba(230,200,140,0.5)');
+  ringGrad.addColorStop(0.3, 'rgba(200,170,100,0.8)');
+  ringGrad.addColorStop(0.5, 'rgba(240,220,160,0.6)');
+  ringGrad.addColorStop(0.7, 'rgba(200,160,80,0.7)');
+  ringGrad.addColorStop(0.9, 'rgba(220,190,120,0.4)');
+  ringGrad.addColorStop(1, 'rgba(230,200,140,0)');
+  rCtx.fillStyle = ringGrad;
+  rCtx.fillRect(0, 0, 512, 8);
+  const ringTex = new THREE.CanvasTexture(ringCanvas);
+
+  const rings = new THREE.Mesh(
+    new THREE.RingGeometry(1.5, 2.8, 128),
+    new THREE.MeshBasicMaterial({ map: ringTex, transparent: true, opacity: 0.85,
+      side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
+  );
+  rings.rotation.x = Math.PI / 2.2;
+  activePlanetGroup.add(rings);
+
+  const atmos = buildAtmosphere(1.2, 0xffcc55, 0.12);
+  activePlanetGroup.add(atmos);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y   = t * 0.08;
+    rings.rotation.z  = t * 0.04;
+    const s = 1 + Math.sin(t * 0.8) * 0.01;
+    atmos.scale.set(s, s, s);
+  };
+}
+
+function buildMoon() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+
+  const bg = ctx.createLinearGradient(0, 0, 1024, 512);
+  bg.addColorStop(0, '#b8b0a0');
+  bg.addColorStop(0.5, '#ccc4b4');
+  bg.addColorStop(1, '#a09888');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1024, 512);
+
+  // Craters
+  for (let i = 0; i < 500; i++) {
+    const x = Math.random() * 1024, y = Math.random() * 512;
+    const r = 4 + Math.random() * 30;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(80,72,64,${0.15 + Math.random() * 0.25})`;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x - r * 0.2, y - r * 0.2, r * 0.85, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(200,195,185,${0.08 + Math.random() * 0.12})`;
+    ctx.fill();
+  }
+
+  const moonTex = new THREE.CanvasTexture(canvas);
+  const bumpTex = moonTex; // Use same as bump
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.15, 64, 64),
+    new THREE.MeshStandardMaterial({ map: moonTex, bumpMap: bumpTex, bumpScale: 0.04,
+      roughness: 0.95, metalness: 0.0 })
+  );
+  activePlanetGroup.add(surf);
+
+  const glow = buildAtmosphere(1.25, 0xaaaaaa, 0.08);
+  activePlanetGroup.add(glow);
+
+  const ring = buildEnergyRing(1.6, 0xaaaaaa);
+  activePlanetGroup.add(ring);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y = t * 0.06;
+    ring.rotation.z = t * 0.2;
+  };
+}
+
+function buildNeptune() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const bg = ctx.createLinearGradient(0, 0, 0, 256);
+  bg.addColorStop(0, '#0a1a6e');
+  bg.addColorStop(0.3, '#1030aa');
+  bg.addColorStop(0.5, '#0a2090');
+  bg.addColorStop(0.7, '#082070');
+  bg.addColorStop(1, '#041050');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Storm bands
+  for (let i = 0; i < 8; i++) {
+    const y = (i / 8) * 256;
+    ctx.beginPath();
+    ctx.fillStyle = `rgba(20,60,180,${0.3 + Math.random() * 0.3})`;
+    ctx.fillRect(0, y, 512, 12 + Math.random() * 16);
+  }
+
+  // Great Dark Spot
+  ctx.beginPath();
+  ctx.ellipse(200, 130, 50, 30, -0.2, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(2, 8, 50, 0.7)';
+  ctx.fill();
+
+  const neptuneTex = new THREE.CanvasTexture(canvas);
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.18, 64, 64),
+    new THREE.MeshStandardMaterial({ map: neptuneTex, roughness: 0.6, metalness: 0.0 })
+  );
+  activePlanetGroup.add(surf);
+
+  const atmos = buildAtmosphere(1.3, 0x2244ff, 0.22);
+  activePlanetGroup.add(atmos);
+
+  const ring = buildEnergyRing(1.7, 0x2266ff);
+  activePlanetGroup.add(ring);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y = t * 0.18;
+    ring.rotation.z = -t * 0.4;
+    const s = 1 + Math.sin(t * 2.0) * 0.02;
+    atmos.scale.set(s, s, s);
+  };
+}
+
+function buildSun() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512; canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const bg = ctx.createRadialGradient(256, 128, 0, 256, 128, 256);
+  bg.addColorStop(0, '#fff7a0');
+  bg.addColorStop(0.3, '#ffcc00');
+  bg.addColorStop(0.6, '#ff8800');
+  bg.addColorStop(0.85, '#ff4400');
+  bg.addColorStop(1, '#cc1100');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Granulation noise
+  for (let i = 0; i < 5000; i++) {
+    const x = Math.random() * 512, y = Math.random() * 256;
+    const r = 2 + Math.random() * 8;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,200,0,${0.08 + Math.random() * 0.15})`;
+    ctx.fill();
+  }
+
+  const sunTex = new THREE.CanvasTexture(canvas);
+
+  const surf = new THREE.Mesh(
+    new THREE.SphereGeometry(1.2, 64, 64),
+    new THREE.MeshStandardMaterial({ map: sunTex, emissiveMap: sunTex,
+      emissive: new THREE.Color(0xff6600), emissiveIntensity: 0.8,
+      roughness: 1.0, metalness: 0.0 })
+  );
+  activePlanetGroup.add(surf);
+
+  // Corona layers
+  const corona1 = buildAtmosphere(1.4, 0xff8800, 0.25);
+  const corona2 = buildAtmosphere(1.65, 0xff4400, 0.12);
+  const corona3 = buildAtmosphere(1.95, 0xff2200, 0.06);
+  activePlanetGroup.add(corona1);
+  activePlanetGroup.add(corona2);
+  activePlanetGroup.add(corona3);
+
+  activePlanetGroup.userData.animate = (t) => {
+    surf.rotation.y = t * 0.05;
+    const s1 = 1 + Math.sin(t * 1.2) * 0.03;
+    const s2 = 1 + Math.sin(t * 0.7 + 1) * 0.05;
+    const s3 = 1 + Math.sin(t * 0.5 + 2) * 0.07;
+    corona1.scale.set(s1,s1,s1);
+    corona2.scale.set(s2,s2,s2);
+    corona3.scale.set(s3,s3,s3);
+  };
+}
+
+// ── Planet helpers ────────────────────────────────────────────
+function buildAtmosphere(radius, color, opacity) {
+  const mat = new THREE.MeshBasicMaterial({
+    color,
     transparent: true,
-    opacity: 0.7,
-    map: texture,
+    opacity,
+    side: THREE.BackSide,
     blending: THREE.AdditiveBlending,
     depthWrite: false
   });
-  
-  particleSystem = new THREE.Points(geometry, material);
-  particleSystem.userData = { velocities: velocities };
-  hologramPivot.add(particleSystem);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 64, 64), mat);
+  return mesh;
 }
 
-function updateParticles() {
-  if (!particleSystem) return;
-  const positions = particleSystem.geometry.attributes.position.array;
-  const velocities = particleSystem.userData.velocities;
-  const count = velocities.length;
-  
-  // Custom per-object particle dynamics (Upgrade 4)
-  if (summonedClass === 'earth' || summonedClass === 'planet') {
-    // Form a slow spinning equatorial ring
-    const radius = summonedClass === 'earth' ? 2.0 : 2.8;
-    for (let i = 0; i < count; i++) {
-      const angle = (performance.now() * 0.001 * 0.4) + (i * (Math.PI * 2 / count));
-      positions[i * 3] = radius * Math.cos(angle);
-      positions[i * 3 + 1] = Math.sin(performance.now() * 0.002 + i) * 0.15;
-      positions[i * 3 + 2] = radius * Math.sin(angle);
-    }
-  } else if (summonedClass === 'sword') {
-    // Rise vertically along blade hilt
-    for (let i = 0; i < count; i++) {
-      positions[i * 3 + 1] += 0.035;
-      if (positions[i * 3 + 1] > 2.0) {
-        positions[i * 3 + 1] = -0.5;
-        positions[i * 3] = (Math.random() - 0.5) * 0.15;
-        positions[i * 3 + 2] = (Math.random() - 0.5) * 0.15;
-      }
-    }
-  } else {
-    // Default gentle drift
-    for (let i = 0; i < count; i++) {
-      positions[i * 3] += velocities[i].x;
-      positions[i * 3 + 1] += velocities[i].y;
-      positions[i * 3 + 2] += velocities[i].z;
-      
-      if (positions[i * 3 + 1] > 1.8) {
-        positions[i * 3 + 1] = -1.8;
-        positions[i * 3] = (Math.random() - 0.5) * 1.5;
-        positions[i * 3 + 2] = (Math.random() - 0.5) * 1.5;
-      }
-    }
-  }
-  
-  particleSystem.geometry.attributes.position.needsUpdate = true;
-}
-
-// -------------------------------------------------------------
-// DYNAMIC REALISTIC HOLOGRAM ENGINE BUILDERS (UPGRADE 5)
-// -------------------------------------------------------------
-function summonObject(type) {
-  summonedClass = type;
-  
-  // Sync buttons active state
-  document.querySelectorAll('.summon-btn').forEach(btn => {
-    btn.classList.remove('active');
-  });
-  
-  // Support renamed AI Assistant button hook
-  const activeBtn = document.getElementById(`btn-${type}`);
-  if (activeBtn) activeBtn.classList.add('active');
-  
-  if (activeHologramGroup) {
-    hologramPivot.remove(activeHologramGroup);
-    disposeHierarchy(activeHologramGroup);
-  }
-  
-  activeHologramGroup = new THREE.Group();
-  hologramPivot.add(activeHologramGroup);
-  activeHologramGroup.position.copy(grabOffset);
-  
-  triggerSpawnAnimation();
-  updateKnowledgeHUD(type);
-  
-  // Custom Object Factory
-  switch (type) {
-    case 'earth':
-      buildHoloEarth();
-      break;
-    case 'sword':
-      buildHoloSword();
-      break;
-    case 'car':
-      buildHoloCar();
-      break;
-    case 'drone':
-      buildHoloDrone();
-      break;
-    case 'ai_assistant': // Renamed from robot (Upgrade 5)
-      buildHoloAIAssistant();
-      break;
-    case 'cube':
-      buildHoloCube();
-      break;
-    case 'planet':
-      buildHoloPlanet();
-      break;
-  }
-}
-
-// Earth Hologram (Real Continents + Atmosphere + Rotating Clouds)
-function buildHoloEarth() {
-  const earthGroup = new THREE.Group();
-  const geom = new THREE.SphereGeometry(1.5, 64, 64);
-  
-  // Canvas continent texture generator
-  const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = 512;
-  const ctx = canvas.getContext('2d');
-  
-  ctx.fillStyle = '#061322';
-  ctx.fillRect(0, 0, 1024, 512);
-  ctx.fillStyle = '#00ffa6';
-  ctx.shadowColor = '#00ffa6';
-  ctx.shadowBlur = 8;
-  
-  // North America
-  ctx.fillRect(150, 100, 200, 140);
-  // South America
-  ctx.fillRect(280, 240, 120, 200);
-  // Africa
-  ctx.fillRect(450, 220, 150, 180);
-  // Eurasia
-  ctx.fillRect(420, 80, 380, 150);
-  // Australia
-  ctx.fillRect(780, 300, 100, 90);
-  
-  const texture = new THREE.CanvasTexture(canvas);
-  
-  const mat = new THREE.MeshPhongMaterial({
-    map: texture,
-    emissive: 0x004455,
-    specular: 0x00e5ff,
-    shininess: 40,
-    transparent: true,
-    opacity: 0.8
-  });
-  
-  const surface = new THREE.Mesh(geom, mat);
-  earthGroup.add(surface);
-  
-  // Cloud Layer
-  const cloudGeom = new THREE.SphereGeometry(1.53, 32, 32);
-  const cloudCanvas = document.createElement('canvas');
-  cloudCanvas.width = 512;
-  cloudCanvas.height = 256;
-  const cCtx = cloudCanvas.getContext('2d');
-  cCtx.fillStyle = 'rgba(0,0,0,0)';
-  cCtx.fillRect(0,0,512,256);
-  
-  cCtx.fillStyle = 'rgba(255,255,255,0.7)';
-  for (let i = 0; i < 25; i++) {
-    cCtx.beginPath();
-    cCtx.arc(Math.random()*512, Math.random()*256, Math.random()*40 + 20, 0, Math.PI*2);
-    cCtx.fill();
-  }
-  
-  const cloudTexture = new THREE.CanvasTexture(cloudCanvas);
-  const cloudMat = new THREE.MeshBasicMaterial({
-    map: cloudTexture,
-    transparent: true,
-    opacity: 0.45,
-    blending: THREE.AdditiveBlending
-  });
-  const clouds = new THREE.Mesh(cloudGeom, cloudMat);
-  earthGroup.add(clouds);
-  
-  // Atmosphere Glow
-  const atmosGeom = new THREE.SphereGeometry(1.72, 32, 32);
-  const atmosMat = new THREE.MeshBasicMaterial({
-    color: 0x00e5ff,
-    transparent: true,
-    opacity: 0.12,
-    blending: THREE.AdditiveBlending,
-    side: THREE.BackSide
-  });
-  const atmosphere = new THREE.Mesh(atmosGeom, atmosMat);
-  earthGroup.add(atmosphere);
-  
-  activeHologramGroup.add(earthGroup);
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      surface.rotation.y = time * 0.12;
-      clouds.rotation.y = time * 0.18;
-    }
-  };
-}
-
-// Realistic Plasma Sword
-function buildHoloSword() {
-  const swordGroup = new THREE.Group();
-  
-  const hiltGeom = new THREE.CylinderGeometry(0.12, 0.12, 1.0, 16);
-  const hiltMat = new THREE.MeshStandardMaterial({ color: 0x111111, metalness: 0.9, roughness: 0.1 });
-  const hilt = new THREE.Mesh(hiltGeom, hiltMat);
-  hilt.position.y = -1.0;
-  swordGroup.add(hilt);
-  
-  const guardGeom = new THREE.BoxGeometry(0.9, 0.12, 0.3);
-  const guardMat = new THREE.MeshStandardMaterial({ color: 0x00e5ff, metalness: 0.8 });
-  const guard = new THREE.Mesh(guardGeom, guardMat);
-  guard.position.y = -0.5;
-  swordGroup.add(guard);
-  
-  const bladeGeom = new THREE.CylinderGeometry(0.01, 0.08, 2.5, 12);
-  const bladeMat = new THREE.MeshBasicMaterial({
-    color: 0x00ffa6,
-    transparent: true,
-    opacity: 0.75,
-    blending: THREE.AdditiveBlending
-  });
-  const blade = new THREE.Mesh(bladeGeom, bladeMat);
-  blade.position.y = 0.75;
-  swordGroup.add(blade);
-  
-  const coreGeom = new THREE.CylinderGeometry(0.005, 0.04, 2.48, 12);
-  const coreMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 });
-  const core = new THREE.Mesh(coreGeom, coreMat);
-  core.position.y = 0.75;
-  swordGroup.add(core);
-  
-  activeHologramGroup.add(swordGroup);
-  swordGroup.rotation.z = Math.PI / 6;
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      swordGroup.position.y = Math.sin(time * 2.5) * 0.1;
-      bladeMat.opacity = 0.65 + Math.sin(time * 20) * 0.12;
-    }
-  };
-}
-
-// Hover Car Hologram
-function buildHoloCar() {
-  const carGroup = new THREE.Group();
-  
-  const bodyGeom = new THREE.BoxGeometry(2.3, 0.48, 1.2);
-  const bodyMat = new THREE.MeshPhongMaterial({
-    color: 0x0b131c,
-    emissive: 0x003355,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.7
-  });
-  const body = new THREE.Mesh(bodyGeom, bodyMat);
-  carGroup.add(body);
-  
-  const domeGeom = new THREE.SphereGeometry(0.5, 16, 16, 0, Math.PI*2, 0, Math.PI/2);
-  const domeMat = new THREE.MeshPhongMaterial({ color: 0xff007f, transparent: true, opacity: 0.45 });
-  const dome = new THREE.Mesh(domeGeom, domeMat);
-  dome.position.set(0.1, 0.24, 0);
-  dome.scale.set(1.5, 1.0, 1.25);
-  carGroup.add(dome);
-  
-  const padGeom = new THREE.CylinderGeometry(0.25, 0.25, 0.08, 12);
-  const padMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.6 });
-  const padPositions = [
-    [-0.9, -0.28, -0.6], [0.9, -0.28, -0.6],
-    [-0.9, -0.28, 0.6], [0.9, -0.28, 0.6]
-  ];
-  padPositions.forEach(pos => {
-    const pad = new THREE.Mesh(padGeom, padMat);
-    boxPivotOffset(pad, pos);
-    carGroup.add(pad);
-  });
-  
-  activeHologramGroup.add(carGroup);
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      carGroup.position.y = Math.sin(time * 1.8) * 0.12;
-      carGroup.rotation.z = Math.sin(time * 1.0) * 0.06;
-      padMat.opacity = 0.5 + Math.sin(time * 12) * 0.25;
-    }
-  };
-}
-
-function boxPivotOffset(mesh, pos) {
-  mesh.position.set(pos[0], pos[1], pos[2]);
-}
-
-// Realistic AI Drone
-function buildHoloDrone() {
-  const droneGroup = new THREE.Group();
-  
-  const bodyGeom = new THREE.BoxGeometry(0.75, 0.28, 0.75);
-  const bodyMat = new THREE.MeshPhongMaterial({ color: 0x00e5ff, wireframe: true });
-  const body = new THREE.Mesh(bodyGeom, bodyMat);
-  droneGroup.add(body);
-  
-  const cam = new THREE.Mesh(new THREE.SphereGeometry(0.2, 16, 16), new THREE.MeshBasicMaterial({ color: 0xff007f }));
-  cam.position.y = -0.22;
-  droneGroup.add(cam);
-  
-  const armGeom = new THREE.CylinderGeometry(0.06, 0.06, 2.1, 8);
-  const armMat = new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 0.9 });
-  
-  const arm1 = new THREE.Mesh(armGeom, armMat);
-  arm1.rotation.z = Math.PI / 2;
-  arm1.rotation.y = Math.PI / 4;
-  droneGroup.add(arm1);
-  
-  const arm2 = new THREE.Mesh(armGeom, armMat);
-  arm2.rotation.z = Math.PI / 2;
-  arm2.rotation.y = -Math.PI / 4;
-  droneGroup.add(arm2);
-  
-  const props = [];
-  const leds = [];
-  const rotorPositions = [
-    [-0.75, 0.15, -0.75], [0.75, 0.15, -0.75],
-    [-0.75, 0.15, 0.75], [0.75, 0.15, 0.75]
-  ];
-  
-  const motorGeom = new THREE.CylinderGeometry(0.12, 0.12, 0.32, 12);
-  const motorMat = new THREE.MeshBasicMaterial({ color: 0x005577, transparent: true, opacity: 0.7 });
-  const propGeom = new THREE.BoxGeometry(1.0, 0.02, 0.08);
-  const propMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 });
-  
-  const ledGeom = new THREE.SphereGeometry(0.07, 8, 8);
-  
-  rotorPositions.forEach((pos, idx) => {
-    const motor = new THREE.Mesh(motorGeom, motorMat);
-    motor.position.set(pos[0], pos[1], pos[2]);
-    droneGroup.add(motor);
-    
-    const prop = new THREE.Mesh(propGeom, propMat);
-    prop.position.set(pos[0], pos[1] + 0.18, pos[2]);
-    droneGroup.add(prop);
-    props.push(prop);
-    
-    const ledColor = idx % 2 === 0 ? 0x00ff66 : 0xff007f;
-    const ledMat = new THREE.MeshBasicMaterial({ color: ledColor });
-    const led = new THREE.Mesh(ledGeom, ledMat);
-    led.position.set(pos[0], pos[1] - 0.22, pos[2]);
-    droneGroup.add(led);
-    leds.push({ mesh: led, color: ledColor });
-  });
-  
-  activeHologramGroup.add(droneGroup);
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      droneGroup.position.y = Math.sin(time * 3.2) * 0.1;
-      props.forEach(prop => { prop.rotation.y += 0.65; });
-      leds.forEach((led, idx) => {
-        led.mesh.visible = Math.sin(time * 12 + idx * Math.PI) > 0;
-      });
-    }
-  };
-}
-
-// Renamed AI Assistant (Visor Glow + Floating animations) (Upgrade 5)
-function buildHoloAIAssistant() {
-  const assistantGroup = new THREE.Group();
-  
-  const headGeom = new THREE.SphereGeometry(0.7, 32, 32);
-  const headMat = new THREE.MeshPhongMaterial({
-    color: 0x07111a,
-    emissive: 0x031521,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.8
-  });
-  const head = new THREE.Mesh(headGeom, headMat);
-  head.position.y = 0.45;
-  assistantGroup.add(head);
-  
-  const visorGeom = new THREE.BoxGeometry(0.78, 0.15, 0.45);
-  const visorMat = new THREE.MeshBasicMaterial({ color: 0x00ffa6, transparent: true, opacity: 0.95 });
-  const visor = new THREE.Mesh(visorGeom, visorMat);
-  visor.position.set(0, 0.45, 0.42);
-  assistantGroup.add(visor);
-  
-  const bodyGeom = new THREE.SphereGeometry(0.48, 16, 16);
-  const body = new THREE.Mesh(bodyGeom, headMat);
-  body.position.y = -0.32;
-  assistantGroup.add(body);
-  
-  const neckGeom = new THREE.TorusGeometry(0.55, 0.05, 8, 32);
-  const neckMat = new THREE.MeshBasicMaterial({ color: 0xff007f, transparent: true, opacity: 0.5 });
-  const neck = new THREE.Mesh(neckGeom, neckMat);
-  neck.rotation.x = Math.PI / 2;
-  neck.position.y = 0.05;
-  assistantGroup.add(neck);
-  
-  activeHologramGroup.add(assistantGroup);
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      assistantGroup.position.y = Math.sin(time * 2.0) * 0.12;
-      head.rotation.y = Math.sin(time * 1.2) * 0.25;
-      body.rotation.y = -time * 0.35;
-      visorMat.opacity = 0.7 + Math.sin(time * 8) * 0.28;
-    }
-  };
-}
-
-// Volumetric Matrix Hypercube
-function buildHoloCube() {
-  const cubeGroup = new THREE.Group();
-  
-  const outerGeom = new THREE.BoxGeometry(2.0, 2.0, 2.0);
-  const outerMat = new THREE.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.5 });
-  const outerCube = new THREE.Mesh(outerGeom, outerMat);
-  cubeGroup.add(outerCube);
-  
-  const innerGeom = new THREE.BoxGeometry(1.0, 1.0, 1.0);
-  const innerMat = new THREE.MeshPhongMaterial({ color: 0xff007f, emissive: 0x330018, transparent: true, opacity: 0.4 });
-  const innerCube = new THREE.Mesh(innerGeom, innerMat);
-  cubeGroup.add(innerCube);
-  
-  const core = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-  cubeGroup.add(core);
-  
-  activeHologramGroup.add(cubeGroup);
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      outerCube.rotation.x = time * 0.3;
-      outerCube.rotation.y = time * 0.2;
-      innerCube.rotation.x = -time * 0.5;
-      innerCube.rotation.y = -time * 0.4;
-    }
-  };
-}
-
-// Premium Saturn Planet
-function buildHoloPlanet() {
-  const planetGroup = new THREE.Group();
-  
-  const sphereGeom = new THREE.SphereGeometry(1.2, 32, 32);
-  const sphereMat = new THREE.MeshPhongMaterial({
-    color: 0x0e2542,
-    emissive: 0x011326,
-    wireframe: true,
-    transparent: true,
-    opacity: 0.8
-  });
-  const planet = new THREE.Mesh(sphereGeom, sphereMat);
-  planetGroup.add(planet);
-  
-  const ringGeom = new THREE.RingGeometry(1.6, 2.5, 64);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xff007f,
-    side: THREE.DoubleSide,
+function buildEnergyRing(radius, color) {
+  const mat = new THREE.MeshBasicMaterial({
+    color,
     transparent: true,
     opacity: 0.3,
-    wireframe: true
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
   });
-  const rings = new THREE.Mesh(ringGeom, ringMat);
-  rings.rotation.x = Math.PI / 2.3;
-  planetGroup.add(rings);
-  
-  activeHologramGroup.add(planetGroup);
-  planetGroup.rotation.z = Math.PI / 12;
-  
-  activeHologramGroup.userData = {
-    animate: (time) => {
-      planet.rotation.y = time * 0.12;
-      rings.rotation.z = -time * 0.03;
-    }
-  };
+  const mesh = new THREE.Mesh(new THREE.RingGeometry(radius, radius + 0.04, 64), mat);
+  mesh.rotation.x = Math.PI / 2;
+  return mesh;
 }
 
-// Helper to dispose Three.js geometries/materials
+function shadeColor(hex, pct) {
+  const num = parseInt(hex.replace('#',''), 16);
+  const r = Math.min(255, (num >> 16) + pct);
+  const g = Math.min(255, ((num >> 8) & 0xff) + pct);
+  const b = Math.min(255, (num & 0xff) + pct);
+  return `rgb(${r},${g},${b})`;
+}
+
 function disposeHierarchy(obj) {
   obj.traverse(child => {
-    if (child.isMesh || child.isPoints) {
-      if (child.geometry) child.geometry.dispose();
-      if (child.material) {
-        if (Array.isArray(child.material)) {
-          child.material.forEach(m => m.dispose());
-        } else {
-          child.material.dispose();
-        }
-      }
+    if (child.geometry) child.geometry.dispose();
+    if (child.material) {
+      if (Array.isArray(child.material)) child.material.forEach(m => m.dispose());
+      else child.material.dispose();
     }
   });
 }
 
-// -------------------------------------------------------------
-// WEBCAM & MEDIAPIPE MULTI-HAND TRACKING
-// -------------------------------------------------------------
+// =============================================================
+// PARTICLE SYSTEM (Planet Energy)
+// =============================================================
+const PARTICLE_COUNT = 600;
+
+function buildParticleSystem() {
+  // Create sprite texture
+  const spriteCanvas = document.createElement('canvas');
+  spriteCanvas.width = spriteCanvas.height = 32;
+  const sCtx = spriteCanvas.getContext('2d');
+  const grad = sCtx.createRadialGradient(16,16,0, 16,16,16);
+  grad.addColorStop(0, 'rgba(120,220,255,1)');
+  grad.addColorStop(0.4, 'rgba(60,180,255,0.7)');
+  grad.addColorStop(1, 'rgba(0,100,255,0)');
+  sCtx.fillStyle = grad;
+  sCtx.fillRect(0,0,32,32);
+  const spriteTex = new THREE.CanvasTexture(spriteCanvas);
+
+  const geom = new THREE.BufferGeometry();
+  const positions = new Float32Array(PARTICLE_COUNT * 3);
+  const orbitData = []; // { theta, phi, radius, speed, phase }
+
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi   = Math.acos(2 * Math.random() - 1);
+    const r     = 1.4 + Math.random() * 0.8;
+    orbitData.push({ theta, phi, radius: r, speed: 0.3 + Math.random() * 0.7, phase: Math.random() * Math.PI * 2 });
+    positions[i*3]   = Math.sin(phi) * Math.cos(theta) * r;
+    positions[i*3+1] = Math.cos(phi) * r;
+    positions[i*3+2] = Math.sin(phi) * Math.sin(theta) * r;
+  }
+
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+
+  const mat = new THREE.PointsMaterial({
+    size: 0.06,
+    map: spriteTex,
+    transparent: true,
+    opacity: 0.7,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    sizeAttenuation: true
+  });
+
+  planetParticles = new THREE.Points(geom, mat);
+  planetParticles.userData = { orbitData, velocities: new Array(PARTICLE_COUNT).fill(null).map(() => new THREE.Vector3()), burstOrigins: [] };
+  planetParticles.visible = false;
+  scene.add(planetParticles);
+}
+
+function setParticleMode(mode) {
+  particleMode = mode;
+  if (!planetParticles) return;
+
+  if (mode === 'orbit') {
+    planetParticles.visible = planetExists;
+    planetParticles.material.opacity = 0.6;
+  } else if (mode === 'burst') {
+    planetParticles.visible = true;
+    // Give each particle an outward velocity
+    const pos = planetParticles.geometry.attributes.position.array;
+    const pivotPos = hologramPivot.position;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const wx = pos[i*3];
+      const wy = pos[i*3+1];
+      const wz = pos[i*3+2];
+      const len = Math.sqrt(wx*wx + wy*wy + wz*wz) || 1;
+      const speed = 0.08 + Math.random() * 0.15;
+      planetParticles.userData.velocities[i].set(
+        (wx/len) * speed,
+        (wy/len) * speed + (Math.random() - 0.5) * 0.05,
+        (wz/len) * speed
+      );
+    }
+  } else if (mode === 'gather') {
+    planetParticles.visible = true;
+    // Particles converge back toward center
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      planetParticles.userData.velocities[i].set(0,0,0);
+    }
+  } else if (mode === 'hand_emit') {
+    planetParticles.visible = true;
+  }
+}
+
+function updateParticles(time) {
+  if (!planetParticles) return;
+  const pos = planetParticles.geometry.attributes.position.array;
+  const { orbitData, velocities } = planetParticles.userData;
+
+  // Get pivot world pos for gather target
+  const pivotPos = new THREE.Vector3();
+  if (hologramPivot) hologramPivot.getWorldPosition(pivotPos);
+
+  if (particleMode === 'orbit') {
+    const planetScale = hologramPivot ? hologramPivot.scale.x : 1;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const d = orbitData[i];
+      d.theta += d.speed * 0.008;
+      const r = (d.radius * planetScale) * 1.15;
+      const phi = d.phi + Math.sin(time * 0.3 + d.phase) * 0.15;
+      pos[i*3]   = Math.sin(phi) * Math.cos(d.theta) * r + pivotPos.x;
+      pos[i*3+1] = Math.cos(phi) * r + pivotPos.y;
+      pos[i*3+2] = Math.sin(phi) * Math.sin(d.theta) * r + pivotPos.z;
+    }
+    planetParticles.material.opacity = 0.55;
+
+  } else if (particleMode === 'burst') {
+    let allFar = true;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      pos[i*3]   += velocities[i].x;
+      pos[i*3+1] += velocities[i].y;
+      pos[i*3+2] += velocities[i].z;
+      velocities[i].y -= 0.001; // slight gravity
+      const dx = pos[i*3] - pivotPos.x;
+      const dy = pos[i*3+1] - pivotPos.y;
+      const dz = pos[i*3+2] - pivotPos.z;
+      if (Math.sqrt(dx*dx+dy*dy+dz*dz) < 8) allFar = false;
+    }
+    planetParticles.material.opacity = Math.max(0.1, planetParticles.material.opacity - 0.003);
+
+  } else if (particleMode === 'gather') {
+    let allClose = true;
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const dx = pivotPos.x - pos[i*3];
+      const dy = pivotPos.y - pos[i*3+1];
+      const dz = pivotPos.z - pos[i*3+2];
+      const dist = Math.sqrt(dx*dx+dy*dy+dz*dz);
+      if (dist > 0.15) {
+        allClose = false;
+        const speed = 0.06;
+        pos[i*3]   += (dx/dist) * speed;
+        pos[i*3+1] += (dy/dist) * speed;
+        pos[i*3+2] += (dz/dist) * speed;
+      } else {
+        const d = orbitData[i];
+        d.theta += d.speed * 0.008;
+        const r = d.radius * 1.2;
+        pos[i*3]   = Math.sin(d.phi)*Math.cos(d.theta)*r + pivotPos.x;
+        pos[i*3+1] = Math.cos(d.phi)*r + pivotPos.y;
+        pos[i*3+2] = Math.sin(d.phi)*Math.sin(d.theta)*r + pivotPos.z;
+      }
+    }
+    planetParticles.material.opacity = Math.min(0.6, planetParticles.material.opacity + 0.02);
+    if (allClose) {
+      setParticleMode('orbit');
+    }
+  } else if (particleMode === 'hand_emit') {
+    // Particles stream from anchor hand toward planet
+    const handPos = hologramPivot.position.clone();
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      const d = orbitData[i];
+      d.theta += d.speed * 0.012;
+      const gather = Math.min(1, (time % 3) / 3);
+      const rx = (Math.random()-0.5) * 2;
+      const ry = (Math.random()-0.5) * 2;
+      const rz = (Math.random()-0.5) * 2;
+      pos[i*3]   = handPos.x + rx * (1 - gather) * 1.0 + Math.sin(d.phi)*Math.cos(d.theta)*d.radius*gather;
+      pos[i*3+1] = handPos.y + ry * (1 - gather) * 1.0 + Math.cos(d.phi)*d.radius*gather;
+      pos[i*3+2] = handPos.z + rz * (1 - gather) * 1.0 + Math.sin(d.phi)*Math.sin(d.theta)*d.radius*gather;
+    }
+    planetParticles.material.opacity = 0.5 + Math.sin(time * 3) * 0.1;
+  }
+
+  planetParticles.geometry.attributes.position.needsUpdate = true;
+}
+
+// =============================================================
+// WEBCAM & MEDIAPIPE
+// =============================================================
+// Always show raw camera feed (face + background both visible)
+// so it looks like the reference image.
 function initWebcamAndTracking() {
-  if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-    navigator.mediaDevices.getUserMedia({
-      video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
-      audio: true
-    })
+  navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' }, audio: true })
     .then(stream => {
       webcamElement.srcObject = stream;
       webcamElement.onloadedmetadata = () => {
         webcamElement.play();
-        startMediaPipeHands();
-        startSelfieSegmentation();
+        startMediaPipeHands();   // hands = skeleton + gesture control
+        startFaceDetection();    // face = lock box HUD
       };
     })
     .catch(err => {
-      console.error("Camera acquisition failed: ", err);
-      // Fallback mock simulation
+      console.error('Camera error:', err);
+      // Fallback: no camera — still show planet
       isHandDetected = true;
-      handsData.left.detected = true;
-      document.getElementById('tracking-status').querySelector('.telemetry-value').innerText = "MOCK ACTIVE";
+      hologramPivot.position.set(0, -0.5, 0);
+      hologramPivot.visible = true;
     });
-  }
 }
 
-function startMediaPipeHands() {
-  const hands = new Hands({
-    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
-  });
-  
-  hands.setOptions({
-    maxNumHands: 2,
-    modelComplexity: 1,
-    minDetectionConfidence: 0.65,
-    minTrackingConfidence: 0.65
-  });
-  
-  hands.onResults(onHandResults);
-  
-  let isProcessingFrame = false;
-  
-  const cameraHelper = new Camera(webcamElement, {
-    onFrame: async () => {
-      if (!starkOSRunning) return; // Teardown check
-      if (isProcessingFrame) return; // Skip frame if CPU is busy (prevents event loop starvation)
-      
-      isProcessingFrame = true;
-      try {
-        if (selfieSegmentation && activeBackground !== 'none') {
-          await selfieSegmentation.send({ image: webcamElement });
-        } else {
-          drawRawCameraBackground();
-        }
-        await hands.send({ image: webcamElement });
-      } catch (err) {
-        console.error("MediaPipe frame processing error: ", err);
-      } finally {
-        isProcessingFrame = false;
-      }
-    },
-    width: 640,
-    height: 480
-  });
-  cameraHelper.start();
-  
-  handsTracker = hands;
-  cameraTracker = cameraHelper;
-}
-
+// Selfie segmentation — only used when AR Showcase mode is active
 function startSelfieSegmentation() {
-  const segmentation = new SelfieSegmentation({
-    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
+  if (typeof SelfieSegmentation === 'undefined') {
+    console.warn('SelfieSegmentation not available');
+    return;
+  }
+  if (selfieSegmentation) return; // already running
+  const seg = new SelfieSegmentation({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${f}`
   });
-  segmentation.setOptions({ modelSelection: 1 });
-  segmentation.onResults(onSelfieSegmentationResults);
-  selfieSegmentation = segmentation;
+  seg.setOptions({ modelSelection: 1, selfieMode: true });
+  seg.onResults(onSegmentationResults);
+  selfieSegmentation = seg;
+  segCanvas.classList.add('seg-active');
 }
 
-function onSelfieSegmentationResults(results) {
-  if (activeBackground === 'none' || !starkOSRunning) return;
-  
-  const width = segCanvas.width;
-  const height = segCanvas.height;
-  
-  segCtx.clearRect(0, 0, width, height);
-  
-  const bgImg = backgroundImages[activeBackground];
-  if (bgImg && bgImg.complete) {
-    segCtx.drawImage(bgImg, 0, 0, width, height);
-  } else {
-    segCtx.fillStyle = '#0b131c';
-    segCtx.fillRect(0, 0, width, height);
-  }
-  
-  segCtx.globalCompositeOperation = 'destination-out';
+function stopSelfieSegmentation() {
+  selfieSegmentation = null;
+  segCanvas.classList.remove('seg-active');
+}
+
+function onSegmentationResults(results) {
+  if (!starkOSRunning) return;
+  const w = segCanvas.width, h = segCanvas.height;
+  segCtx.clearRect(0, 0, w, h);
   segCtx.save();
-  segCtx.translate(width, 0);
-  segCtx.scale(-1, 1);
-  segCtx.drawImage(results.segmentationMask, 0, 0, width, height);
+  segCtx.filter = 'blur(5px)';
+  segCtx.drawImage(results.segmentationMask, 0, 0, w, h);
+  segCtx.filter = 'none';
+  segCtx.globalCompositeOperation = 'source-in';
+  segCtx.drawImage(results.image, 0, 0, w, h);
   segCtx.restore();
-  
-  segCtx.globalCompositeOperation = 'destination-over';
-  segCtx.save();
-  segCtx.translate(width, 0);
-  segCtx.scale(-1, 1);
-  segCtx.drawImage(results.image, 0, 0, width, height);
-  segCtx.restore();
-  
   segCtx.globalCompositeOperation = 'source-over';
 }
 
-function drawRawCameraBackground() {
+function startMediaPipeHands() {
+  const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+  hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.65, minTrackingConfidence: 0.6 });
+  hands.onResults(onHandResults);
+
+  let processing = false;
+  const camHelper = new Camera(webcamElement, {
+    onFrame: async () => {
+      if (!starkOSRunning || processing) return;
+      processing = true;
+      try {
+        // If showcase mode uses segmentation, run that; otherwise raw feed
+        if (selfieSegmentation) {
+          await selfieSegmentation.send({ image: webcamElement });
+        } else {
+          drawRawCameraFeed();
+        }
+        await hands.send({ image: webcamElement });
+        if (faceTracker) await faceTracker.send({ image: webcamElement });
+      } catch(e) {
+        console.error('MP frame error:', e);
+      } finally { processing = false; }
+    },
+    width: 1280, height: 720
+  });
+  camHelper.start();
+  cameraTracker = camHelper;
+  handsTracker = hands;
+}
+
+// Face confidence counter (cinematic — rises while face is locked)
+let faceConfidence = 0;
+let faceConfidenceTarget = 0;
+
+function startFaceDetection() {
+  const fd = new FaceDetection({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/face_detection/${f}` });
+  fd.setOptions({ model: 'short', minDetectionConfidence: 0.5 });
+  fd.onResults(r => {
+    if (r.detections && r.detections.length > 0) {
+      faceBoundingBox = r.detections[0].boundingBox;
+      // Drive confidence toward 100 while face is locked
+      faceConfidenceTarget = 72 + Math.round(r.detections[0].score?.[0] * 28 || 24);
+    } else {
+      faceBoundingBox = null;
+      faceConfidenceTarget = 0;
+    }
+  });
+  faceTracker = fd;
+}
+
+// Raw mirrored camera feed — full frame with background visible
+function drawRawCameraFeed() {
   if (!starkOSRunning) return;
-  const width = segCanvas.width;
-  const height = segCanvas.height;
-  segCtx.clearRect(0, 0, width, height);
+  const w = segCanvas.width, h = segCanvas.height;
+  segCtx.clearRect(0, 0, w, h);
   segCtx.save();
-  segCtx.translate(width, 0);
+  segCtx.translate(w, 0);
   segCtx.scale(-1, 1);
-  segCtx.drawImage(webcamElement, 0, 0, width, height);
+  segCtx.drawImage(webcamElement, 0, 0, w, h);
   segCtx.restore();
 }
 
-function changeEnvironment(val) {
-  activeBackground = val;
-}
-
-// -------------------------------------------------------------
-// DUAL HAND COORDINATE TRANSFORMS & GESTURES
-// -------------------------------------------------------------
+// =============================================================
+// HAND RESULTS & TRANSFORMS
+// =============================================================
 function onHandResults(results) {
   if (!starkOSRunning) return;
-  
-  const trackingStatus = document.getElementById('tracking-status');
-  const trackingVal = trackingStatus.querySelector('.telemetry-value');
-  const trackingDot = trackingStatus.querySelector('.status-dot');
-  
-  handsData.left.detected = false;
+
+  handsData.left.detected  = false;
   handsData.right.detected = false;
-  
-  const dualStatusHUD = document.getElementById('diag-dual-status');
-  
+
   if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
     isHandDetected = true;
-    trackingVal.innerText = "LOCKED";
-    trackingDot.className = "status-dot online";
-    
-    // Classify which hand is left/right
+
     for (let i = 0; i < results.multiHandLandmarks.length; i++) {
-      const landmarks = results.multiHandLandmarks[i];
-      const handedness = results.multiHandedness[i].label; 
-      
-      const userHandedness = handedness === 'Left' ? 'right' : 'left';
-      const hand = handsData[userHandedness];
-      hand.detected = true;
-      hand.landmarks = landmarks;
-      
-      // Classify gesture using our updated gesture engine
-      hand.gesture = StarkOSGestureEngine.classifyHand(landmarks);
+      const lm  = results.multiHandLandmarks[i];
+      const mp  = results.multiHandedness[i].label;  // 'Left' or 'Right' (MediaPipe mirrored)
+      const key = mp === 'Left' ? 'right' : 'left';  // flip for user perspective
+      handsData[key].detected  = true;
+      handsData[key].landmarks = lm;
+      handsData[key].gesture   = StarkOSGestureEngine.classifyHand(lm, key);
     }
-    
-    if (handsData.left.detected && handsData.right.detected) {
-      dualStatusHUD.innerText = "ACTIVE // DUAL_MODE";
-      dualStatusHUD.className = "diag-value green-txt";
-    } else {
-      dualStatusHUD.innerText = "INACTIVE";
-      dualStatusHUD.className = "diag-value font-red";
-    }
-    
-    processStarkOSHandTransforms();
-    
+
+    document.getElementById('hand-guide').classList.add('hidden');
+    hologramPivot.visible = true;
+    processHandTransforms();
+    processGestures();
+
   } else {
     isHandDetected = false;
-    trackingVal.innerText = "SEARCHING...";
-    trackingDot.className = "status-dot warning";
-    
-    dualStatusHUD.innerText = "INACTIVE";
-    dualStatusHUD.className = "diag-value font-red";
-    
-    activeDetection = null;
-    document.getElementById('scanner-hud').classList.add('hidden');
-    hologramPivot.visible = false;
-    
-    // Show Move Hand Into Frame alert when hand is missing (Upgrade 2)
-    document.getElementById('focus-warning').classList.remove('hidden');
+    document.getElementById('hand-guide').classList.remove('hidden');
+    if (!planetExists) hologramPivot.visible = false;
   }
-  
-  document.getElementById('diag-gesture-left').innerText = handsData.left.detected ? handsData.left.gesture : 'NONE';
-  document.getElementById('diag-gesture-right').innerText = handsData.right.detected ? handsData.right.gesture : 'NONE';
 }
 
-function processStarkOSHandTransforms() {
-  hologramPivot.visible = true;
-  
-  let anchorHand = null;
-  let controlHand = null;
-  
-  if (handsData.left.detected) {
-    anchorHand = handsData.left;
-    controlHand = handsData.right;
-  } else if (handsData.right.detected) {
-    anchorHand = handsData.right;
-    controlHand = null;
-  }
-  
-  if (!anchorHand) return;
-  
-  const landmarks = anchorHand.landmarks;
-  const wrist = landmarks[0];
-  const indexBase = landmarks[5];
-  const middleBase = landmarks[9];
-  const pinkyBase = landmarks[17];
-  
-  // 1. DYNAMIC FOCUS ZONE CHECKING (Upgrade 2)
-  // Check if hand falls within the center zone (12% margins from borders)
-  const rawCenter = new THREE.Vector3(
-    (wrist.x + indexBase.x + middleBase.x + pinkyBase.x) / 4.0,
-    (wrist.y + indexBase.y + middleBase.y + pinkyBase.y) / 4.0,
-    (wrist.z + indexBase.z + middleBase.z + pinkyBase.z) / 4.0
-  );
-  
-  const outOfFocus = rawCenter.x < 0.12 || rawCenter.x > 0.88 || rawCenter.y < 0.12 || rawCenter.y > 0.88;
-  const focusWarning = document.getElementById('focus-warning');
-  
-  if (outOfFocus) {
-    focusWarning.classList.remove('hidden');
-    document.getElementById('diag-confidence').innerText = "LOW (OUT OF FOCUS)";
-    document.getElementById('diag-confidence').className = "diag-value font-red";
-    document.getElementById('scan-tracking-status').innerText = "UNSTABLE";
-    document.getElementById('scan-tracking-status').className = "scan-val font-red";
-  } else {
-    focusWarning.classList.add('hidden');
-    document.getElementById('diag-confidence').innerText = "TRACKING OPTIMAL";
-    document.getElementById('diag-confidence').className = "diag-value green-txt";
-    document.getElementById('scan-tracking-status').innerText = "LOCKED";
-    document.getElementById('scan-tracking-status').className = "scan-val pulse-green";
-  }
-  
-  // Normalized screen coords
-  const ndcX = (1.0 - rawCenter.x) * 2.0 - 1.0;
-  const ndcY = -rawCenter.y * 2.0 + 1.0;
-  
-  const handDist = Math.sqrt(
-    Math.pow(indexBase.x - wrist.x, 2) + 
-    Math.pow(indexBase.y - wrist.y, 2)
-  );
-  const targetZDistance = Math.max(8, Math.min(22, 1.8 / handDist));
-  
-  const vector = new THREE.Vector3(ndcX, ndcY, 0.5);
-  vector.unproject(camera);
-  const dir = vector.sub(camera.position).normalize();
-  const targetPalmPos = camera.position.clone().add(dir.multiplyScalar(targetZDistance));
-  
-  // Orthonormal normal rotations
-  const vUp = new THREE.Vector3(
-    middleBase.x - wrist.x,
-    middleBase.y - wrist.y,
-    middleBase.z - wrist.z
-  ).normalize();
-  const vSide = new THREE.Vector3(
-    pinkyBase.x - indexBase.x,
-    pinkyBase.y - indexBase.y,
-    pinkyBase.z - indexBase.z
-  ).normalize();
-  const targetPalmNormal = new THREE.Vector3().crossVectors(vUp, vSide).normalize();
-  
-  // dynamic palm width
-  const rawPalmWidth = Math.sqrt(Math.pow(indexBase.x - pinkyBase.x, 2) + Math.pow(indexBase.y - pinkyBase.y, 2));
-  
-  // Coordinate Smoothing with adjusted EMA constants for stable tracking (Upgrade 7)
+function processHandTransforms() {
+  // Use first detected hand as anchor
+  let anchor = handsData.left.detected ? handsData.left : handsData.right.detected ? handsData.right : null;
+  if (!anchor) return;
+
+  const lm = anchor.landmarks;
+  const wrist = lm[0], ib = lm[5], mb = lm[9], pb = lm[17];
+
+  const rawCX = (wrist.x + ib.x + mb.x + pb.x) / 4;
+  const rawCY = (wrist.y + ib.y + mb.y + pb.y) / 4;
+
+  // Project to 3D
+  const ndcX = (1.0 - rawCX) * 2 - 1;
+  const ndcY = -rawCY * 2 + 1;
+  const handDist = Math.sqrt(Math.pow(ib.x - wrist.x, 2) + Math.pow(ib.y - wrist.y, 2));
+  const targetZ  = Math.max(8, Math.min(22, 1.8 / (handDist || 0.1)));
+
+  const vec = new THREE.Vector3(ndcX, ndcY, 0.5);
+  vec.unproject(camera);
+  const dir = vec.sub(camera.position).normalize();
+  const targetPos = camera.position.clone().add(dir.multiplyScalar(targetZ));
+
+  // Palm width
+  const palmW = Math.sqrt(Math.pow(ib.x-pb.x,2)+Math.pow(ib.y-pb.y,2));
+
   if (isFirstFrame) {
-    anchorHand.smoothedPos.copy(targetPalmPos);
-    anchorHand.smoothedNormal.copy(targetPalmNormal);
-    anchorHand.smoothedUp.copy(vUp);
-    anchorHand.smoothedPalmWidth = rawPalmWidth;
+    anchor.smoothedPos.copy(targetPos);
+    anchor.smoothedPalmWidth = palmW;
     isFirstFrame = false;
   } else {
-    anchorHand.smoothedPos.lerp(targetPalmPos, EMA_POS_ALPHA);
-    anchorHand.smoothedNormal.lerp(targetPalmNormal, EMA_ROT_ALPHA).normalize();
-    anchorHand.smoothedUp.lerp(vUp, EMA_ROT_ALPHA).normalize();
-    anchorHand.smoothedPalmWidth = EMA_WIDTH_ALPHA * rawPalmWidth + (1 - EMA_WIDTH_ALPHA) * anchorHand.smoothedPalmWidth;
+    anchor.smoothedPos.lerp(targetPos, EMA_POS);
+    anchor.smoothedPalmWidth = EMA_WIDTH * palmW + (1 - EMA_WIDTH) * anchor.smoothedPalmWidth;
   }
-  
-  hologramPivot.position.copy(anchorHand.smoothedPos);
-  
-  const m = new THREE.Matrix4();
-  const zAxis = anchorHand.smoothedNormal.clone();
-  const yAxis = anchorHand.smoothedUp.clone();
-  const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
-  yAxis.crossVectors(zAxis, xAxis).normalize();
-  m.makeBasis(xAxis, yAxis, zAxis);
-  
-  hologramPivot.rotation.setFromRotationMatrix(m);
-  hologramPivot.rotation.y += hologramYawOffset;
-  hologramPivot.rotation.x += hologramPitchOffset;
-  
-  let currentScale = Math.max(0.5, Math.min(2.5, anchorHand.smoothedPalmWidth * 11.5));
-  
-  processPinchEvents(anchorHand, controlHand);
-  
-  // Two hand transforms
-  if (handsData.left.detected && handsData.right.detected) {
-    if (handsData.left.gesture === 'PINCH' && handsData.right.gesture === 'PINCH') {
-      if (!scaleModeActive) {
-        scaleModeActive = true;
-        initialTwoHandDist = getTwoHandDist();
-        initialHoloScale = currentScale;
-        
-        document.getElementById('scanner-hud').classList.remove('hidden');
-        document.getElementById('scan-target').innerText = "SCALING OBJECT";
-        document.getElementById('scan-confidence').innerText = "CALIBRATING";
-      } else {
-        const curDist = getTwoHandDist();
-        const distRatio = curDist / (initialTwoHandDist || 1.0);
-        currentScale = initialHoloScale * distRatio;
-        
-        document.getElementById('scan-confidence').innerText = `${(distRatio * 100).toFixed(0)}%`;
-      }
-    } else {
-      scaleModeActive = false;
+
+  hologramPivot.position.copy(anchor.smoothedPos);
+
+  // Update occlusion meshes
+  if (occlusionGroup && anchor.landmarks) {
+    anchor.landmarks.forEach((pt, idx) => {
+      if (idx >= 21) return;
+      const m = occlusionGroup.children[idx];
+      const lx = (1-pt.x)*2-1, ly = -pt.y*2+1;
+      const v = new THREE.Vector3(lx, ly, 0.5);
+      v.unproject(camera);
+      const d2 = v.sub(camera.position).normalize();
+      m.position.copy(camera.position.clone().add(d2.multiplyScalar(targetZ - 0.4)));
+      m.scale.setScalar(anchor.smoothedPalmWidth * 1.8);
+    });
+  }
+
+  // Scale (persistent, only from gesture system)
+  hologramPivot.scale.setScalar(persistentScale);
+
+  // Clamp scale so planet doesn't cover face
+  if (faceBoundingBox) {
+    const distToFaceY = Math.abs(rawCY - faceBoundingBox.yCenter);
+    if (distToFaceY < 0.2 && persistentScale > 1.5) {
+      hologramPivot.scale.setScalar(persistentScale * 0.7);
     }
-    
-    // Rotate object based on hand-to-hand rotation offsets
-    const leftPos = handsData.left.smoothedPos;
-    const rightPos = handsData.right.smoothedPos;
-    const angleRad = Math.atan2(rightPos.y - leftPos.y, rightPos.x - leftPos.x);
-    if (Math.abs(angleRad) > 0.05) {
-      hologramYawOffset = angleRad * 1.5;
+  }
+
+  // Planet position locked above palm
+  if (activePlanetGroup) {
+    activePlanetGroup.position.set(0, 1.4, 0);
+    activePlanetGroup.rotation.y = planetYaw;
+    activePlanetGroup.rotation.x = planetPitch;
+  }
+}
+
+// =============================================================
+// GESTURE ROUTING — 5 GESTURES + REBUILD
+// =============================================================
+function processGestures() {
+  const lG = handsData.left.gesture;
+  const rG = handsData.right.gesture;
+  const leftDet  = handsData.left.detected;
+  const rightDet = handsData.right.detected;
+  const now = performance.now();
+
+  // ── GESTURE 5: DUAL FIST → Burst ──────────────────────────
+  if (StarkOSGestureEngine.isDualFist(handsData)) {
+    if (!dualFistDebounce && planetExists && !burstActive) {
+      dualFistDebounce = true;
+      triggerBurst();
     }
   } else {
+    dualFistDebounce = false;
+  }
+
+  // ── GESTURE 6: DUAL OPEN PALM → Reform ────────────────────
+  if (StarkOSGestureEngine.isDualOpenPalm(handsData)) {
+    if (!dualPalmDebounce && !planetExists && !gatherActive) {
+      dualPalmDebounce = true;
+      triggerReform();
+    }
+  } else {
+    dualPalmDebounce = false;
+  }
+
+  // ── GESTURE 1: DUAL PINCH → Spawn planet ──────────────────
+  if (StarkOSGestureEngine.isDualPinch(handsData)) {
+    if (!dualPinchHeld) {
+      dualPinchHeld = true;
+      dualPinchStartTime = now;
+      setParticleMode('hand_emit');
+      setHint('HOLD TO SUMMON...');
+    } else if (!planetExists && !burstActive && !gatherActive) {
+      const held = now - dualPinchStartTime;
+      if (held > DUAL_PINCH_SPAWN_HOLD) {
+        triggerSpawnFromPinch();
+      }
+    }
+
+    // ── GESTURE 2: DUAL PINCH SPREAD → Scale ──────────────────
+    if (planetExists) {
+      const dist = handsData.left.smoothedPos.distanceTo(handsData.right.smoothedPos);
+      if (!scaleModeActive) {
+        scaleModeActive  = true;
+        scaleInitialDist = dist || 1;
+        scaleInitialVal  = persistentScale;
+      } else {
+        const ratio = dist / scaleInitialDist;
+        persistentScale = Math.max(0.3, Math.min(3.0, scaleInitialVal * ratio));
+      }
+    }
+
+  } else {
+    dualPinchHeld   = false;
     scaleModeActive = false;
+    if (particleMode === 'hand_emit' && planetExists) setParticleMode('orbit');
   }
-  
-  hologramPivot.scale.set(currentScale, currentScale, currentScale);
-  
-  document.getElementById('diag-scale').innerText = `${currentScale.toFixed(2)}x`;
-  document.getElementById('diag-rotation').innerText = `${(hologramPivot.rotation.y * (180/Math.PI)).toFixed(0)}°`;
-  
-  routeGestureIntents(anchorHand);
-  
-  if (showLandmarks) {
-    if (handsData.left.detected) drawHandSkeleton(handsData.left.landmarks);
-    if (handsData.right.detected) drawHandSkeleton(handsData.right.landmarks);
-  }
-}
 
-function getTwoHandDist() {
-  return handsData.left.smoothedPos.distanceTo(handsData.right.smoothedPos);
-}
-
-let prevPinchState = false;
-function processPinchEvents(anchorHand, controlHand) {
-  const activeHand = controlHand || anchorHand;
-  const isPinching = activeHand.gesture === 'PINCH';
-  
-  if (isPinching && !prevPinchState) {
-    onPinchStart(activeHand);
-  } else if (isPinching && prevPinchState) {
-    onPinchHold(activeHand);
-  } else if (!isPinching && prevPinchState) {
-    onPinchRelease(activeHand);
-  }
-  
-  prevPinchState = isPinching;
-}
-
-function onPinchStart(hand) {
-  objectGrabbed = true;
-  hudPulseAlpha = 0.5;
-}
-
-function onPinchHold(hand) {
-  const tip = hand.landmarks[8];
-  
-  const ndcX = (1.0 - tip.x) * 2.0 - 1.0;
-  const ndcY = -tip.y * 2.0 + 1.0;
-  
-  const vector = new THREE.Vector3(ndcX, ndcY, 0.5);
-  vector.unproject(camera);
-  const dir = vector.sub(camera.position).normalize();
-  
-  const targetDist = hologramPivot.position.distanceTo(camera.position);
-  targetGrabPos = camera.position.clone().add(dir.multiplyScalar(targetDist));
-  
-  const relativeGrabTarget = targetGrabPos.clone().sub(hologramPivot.position);
-  // Grab offset LERPing for physics-like feel (Upgrade 7)
-  grabOffset.lerp(relativeGrabTarget, 0.15); 
-  
-  if (activeHologramGroup) {
-    activeHologramGroup.position.copy(grabOffset);
-  }
-}
-
-function onPinchRelease(hand) {
-  objectGrabbed = false;
-  const glideInterval = setInterval(() => {
-    if (objectGrabbed) {
-      clearInterval(glideInterval);
-      return;
+  // ── GESTURE 3: INDEX POINT → Rotate ───────────────────────
+  const anchor = handsData.left.detected ? handsData.left : handsData.right;
+  const indexGesture = leftDet ? lG : rightDet ? rG : 'NONE';
+  if (indexGesture === 'INDEX_POINT' && planetExists && anchor.landmarks) {
+    const indexTip = anchor.landmarks[8];
+    if (prevIndexPos) {
+      const dx = indexTip.x - prevIndexPos.x;
+      const dy = indexTip.y - prevIndexPos.y;
+      planetYaw   -= dx * 8.0;
+      planetPitch += dy * 5.0;
+      planetPitch  = Math.max(-Math.PI/2, Math.min(Math.PI/2, planetPitch));
     }
-    grabOffset.lerp(new THREE.Vector3(0, 1.2, 0), 0.12);
-    if (activeHologramGroup) {
-      activeHologramGroup.position.copy(grabOffset);
+    prevIndexPos = { x: indexTip.x, y: indexTip.y };
+    indexRotActive = true;
+  } else {
+    prevIndexPos   = null;
+    indexRotActive = false;
+  }
+
+  // ── GESTURE 4: SWIPE → Change planet ──────────────────────
+  if (now - lastSwipeTime > SWIPE_COOLDOWN) {
+    const swipeGesture = lG === 'SWIPE_LEFT' || rG === 'SWIPE_LEFT' ? 'SWIPE_LEFT'
+                       : lG === 'SWIPE_RIGHT' || rG === 'SWIPE_RIGHT' ? 'SWIPE_RIGHT'
+                       : null;
+    if (swipeGesture) {
+      lastSwipeTime = now;
+      if (swipeGesture === 'SWIPE_RIGHT') {
+        currentPlanetIndex = (currentPlanetIndex + 1) % PLANET_LIST.length;
+      } else {
+        currentPlanetIndex = (currentPlanetIndex - 1 + PLANET_LIST.length) % PLANET_LIST.length;
+      }
+      switchPlanetWithTransition(PLANET_LIST[currentPlanetIndex].key);
     }
-    if (grabOffset.distanceTo(new THREE.Vector3(0, 1.2, 0)) < 0.05) {
-      grabOffset.set(0, 1.2, 0);
-      if (activeHologramGroup) activeHologramGroup.position.copy(grabOffset);
-      clearInterval(glideInterval);
+  }
+}
+
+// =============================================================
+// PLANET TRANSITIONS
+// =============================================================
+function triggerSpawnFromPinch() {
+  if (planetExists || gatherActive) return;
+  setParticleMode('gather');
+  gatherActive = true;
+  setHint('SUMMONING...');
+
+  setTimeout(() => {
+    spawnPlanet(PLANET_LIST[currentPlanetIndex].key, true);
+    gatherActive = false;
+  }, 900);
+}
+
+function switchPlanetWithTransition(key) {
+  setHint('SWITCHING PLANET...');
+
+  // Quick dissolve
+  if (activePlanetGroup) {
+    let opacity = 1;
+    const interval = setInterval(() => {
+      opacity -= 0.08;
+      if (activePlanetGroup) {
+        activePlanetGroup.traverse(c => {
+          if (c.material) {
+            c.material.opacity = Math.max(0, opacity);
+            c.material.transparent = true;
+          }
+        });
+      }
+      if (opacity <= 0) {
+        clearInterval(interval);
+        spawnPlanet(key, true);
+      }
+    }, 16);
+  } else {
+    spawnPlanet(key, true);
+  }
+}
+
+function triggerBurst() {
+  if (!planetExists) return;
+  burstActive = true;
+  setHint('💥 BURST');
+
+  setParticleMode('burst');
+
+  // Hide planet
+  setTimeout(() => {
+    if (activePlanetGroup) {
+      activePlanetGroup.traverse(c => {
+        if (c.material) { c.material.opacity = 0; c.material.transparent = true; }
+      });
     }
+    planetExists = false;
+    burstActive  = false;
+    setHint('BOTH PALMS TO REFORM');
+  }, 600);
+}
+
+function triggerReform() {
+  if (planetExists || gatherActive) return;
+  gatherActive = true;
+  setHint('✨ REFORMING...');
+
+  setParticleMode('gather');
+
+  setTimeout(() => {
+    spawnPlanet(PLANET_LIST[currentPlanetIndex].key, true);
+    gatherActive = false;
+    setHint('');
+  }, 1100);
+}
+
+function triggerSpawnAnim() {
+  if (!activePlanetGroup) return;
+  hudPulseAlpha = 1.0;
+
+  activePlanetGroup.scale.set(0.01, 0.01, 0.01);
+  activePlanetGroup.visible = true;
+
+  activePlanetGroup.traverse(c => {
+    if (c.isMesh && c.material) {
+      c.userData._origOpacity = c.material.opacity;
+      c.material.opacity = 0;
+      c.material.transparent = true;
+    }
+  });
+
+  let t = 0;
+  const iv = setInterval(() => {
+    if (!starkOSRunning || !activePlanetGroup) { clearInterval(iv); return; }
+    t += 0.025;
+    if (t >= 1) { t = 1; clearInterval(iv); }
+    const ease = 1 - Math.pow(2, -10 * t);
+    const s = 0.01 + ease * 0.99;
+    activePlanetGroup.scale.set(s, s, s);
+    activePlanetGroup.traverse(c => {
+      if (c.isMesh && c.material && c.userData._origOpacity !== undefined) {
+        c.material.opacity = ease * c.userData._origOpacity;
+      }
+    });
   }, 16);
 }
 
-// -------------------------------------------------------------
-// REFINED SIMPLIFIED GESTURE ACTIONS ENGINE (UPGRADE 6)
-// -------------------------------------------------------------
-let lastGestureCycleTime = 0;
-let gestureCooldown = 1200; // Swipe cooldown (1.2s - Upgrade 6)
+// =============================================================
+// HUD DRAWING — Hand Skeleton + Gesture Labels + Glow
+// =============================================================
 
-function routeGestureIntents(anchorHand) {
-  const time = performance.now();
-  const gesture = anchorHand.gesture;
-  
-  // 1. FIST -> Destroy hologram
-  if (gesture === 'FIST') {
-    if (activeHologramGroup && activeHologramGroup.children.length > 0) {
-      hologramPivot.remove(activeHologramGroup);
-      disposeHierarchy(activeHologramGroup);
-      activeHologramGroup = new THREE.Group();
-      hologramPivot.add(activeHologramGroup);
-      
-      displayObjectFacts('none', {
-        title: "OBJECT DELETED",
-        description: "Summon system offline. Hold Open Palm in front of lens to spawn target object.",
-        use_case: "Hologram destroyed by user fist gesture.",
-        fact: "OS standing by. Swipe left/right to change selection."
-      });
-      triggerHUDNotification("OBJECT DELETED");
-    }
-  }
-  
-  // 2. OPEN PALM -> Spawn hologram
-  if (gesture === 'OPEN_PALM') {
-    if (activeHologramGroup && activeHologramGroup.children.length === 0) {
-      summonObject(summonedClass);
-    }
-  }
-  
-  // 3. SWIPE RIGHT -> Cycle next object (Upgrade 6)
-  if (gesture === 'SWIPE_RIGHT') {
-    if (time - lastGestureCycleTime > gestureCooldown) {
-      const classes = ['earth', 'drone', 'ai_assistant', 'planet', 'sword', 'car', 'cube'];
-      let idx = classes.indexOf(summonedClass);
-      idx = (idx + 1) % classes.length;
-      summonObject(classes[idx]);
-      lastGestureCycleTime = time;
-      triggerHUDNotification("NEXT TARGET");
-    }
-  }
-  
-  // 4. SWIPE LEFT -> Cycle previous object (Upgrade 6)
-  if (gesture === 'SWIPE_LEFT') {
-    if (time - lastGestureCycleTime > gestureCooldown) {
-      const classes = ['earth', 'drone', 'ai_assistant', 'planet', 'sword', 'car', 'cube'];
-      let idx = classes.indexOf(summonedClass);
-      idx = (idx - 1 + classes.length) % classes.length;
-      summonObject(classes[idx]);
-      lastGestureCycleTime = time;
-      triggerHUDNotification("PREV TARGET");
-    }
-  }
-  
-  // Thumbs up + Open Palm screenshot gesture (Upgrade 10)
-  if (handsData.left.detected && handsData.right.detected) {
-    const lG = handsData.left.gesture;
-    const rG = handsData.right.gesture;
-    if ((lG === 'OPEN_PALM' && rG === 'THUMBS_UP') || (lG === 'THUMBS_UP' && rG === 'OPEN_PALM')) {
-      if (time - lastScreenshotGestureTime > 2000) {
-        triggerScreenshot();
-        lastScreenshotGestureTime = time;
-      }
-    }
-  }
-}
+// MediaPipe hand connection map
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],          // thumb
+  [0,5],[5,6],[6,7],[7,8],          // index
+  [0,9],[9,10],[10,11],[11,12],     // middle
+  [0,13],[13,14],[14,15],[15,16],   // ring
+  [0,17],[17,18],[18,19],[19,20],   // pinky
+  [5,9],[9,13],[13,17]              // palm knuckles
+];
 
-let lastScreenshotGestureTime = 0;
+// Gesture → display label + color
+const GESTURE_DISPLAY = {
+  PINCH:       { label: 'PINCH ✊',      color: '#00e5ff' },
+  FIST:        { label: 'FIST 👊',       color: '#ff2060' },
+  OPEN_PALM:   { label: 'OPEN PALM 🖐',  color: '#00ff88' },
+  INDEX_POINT: { label: 'POINT ☝️',      color: '#ffcc00' },
+  SWIPE_LEFT:  { label: 'SWIPE LEFT ←',  color: '#aa88ff' },
+  SWIPE_RIGHT: { label: 'SWIPE RIGHT →', color: '#aa88ff' },
+  PEACE_SIGN:  { label: 'PEACE ✌️',      color: '#00ffcc' },
+  THUMBS_UP:   { label: 'THUMBS UP 👍',  color: '#ffaa00' },
+};
 
-// Draw skeleton lines
-function drawHandSkeleton(landmarks) {
-  const width = hudCanvas.width;
-  const height = hudCanvas.height;
-  
-  hudCtx.strokeStyle = CONNECTION_COLOR;
-  hudCtx.lineWidth = 2.5;
-  
-  const connections = [
-    [0, 1], [1, 2], [2, 3], [3, 4],
-    [0, 5], [5, 6], [6, 7], [7, 8],
-    [9, 10], [10, 11], [11, 12],
-    [13, 14], [14, 15], [15, 16],
-    [0, 17], [17, 18], [18, 19], [19, 20],
-    [5, 9], [9, 13], [13, 17]
-  ];
-  
-  connections.forEach(conn => {
-    const pt1 = landmarks[conn[0]];
-    const pt2 = landmarks[conn[1]];
-    
+function drawHandSkeleton(lm, gesture, color, w, h) {
+  // ── Connections (bones) ───────────────────────────────────
+  hudCtx.lineWidth = 2.2;
+  HAND_CONNECTIONS.forEach(([a, b]) => {
+    const ax = (1 - lm[a].x) * w, ay = lm[a].y * h;
+    const bx = (1 - lm[b].x) * w, by = lm[b].y * h;
+    const grad = hudCtx.createLinearGradient(ax, ay, bx, by);
+    grad.addColorStop(0, `${color}cc`);
+    grad.addColorStop(1, `${color}66`);
+    hudCtx.strokeStyle = grad;
     hudCtx.beginPath();
-    hudCtx.moveTo((1.0 - pt1.x) * width, pt1.y * height);
-    hudCtx.lineTo((1.0 - pt2.x) * width, pt2.y * height);
+    hudCtx.moveTo(ax, ay);
+    hudCtx.lineTo(bx, by);
     hudCtx.stroke();
   });
-  
-  // In Interview Mode or Developer Mode, draw hand dots (Upgrade 3 & 12)
-  if (hudMode === 'interview' || hudMode === 'developer') {
-    hudCtx.fillStyle = LANDMARK_COLOR;
-    for (let i = 0; i < landmarks.length; i++) {
-      const pt = landmarks[i];
+
+  // ── Joint dots ────────────────────────────────────────────
+  lm.forEach((pt, i) => {
+    const px = (1 - pt.x) * w, py = pt.y * h;
+    const isWrist = i === 0;
+    const isTip   = [4, 8, 12, 16, 20].includes(i);
+    const r = isWrist ? 5 : isTip ? 4 : 2.8;
+
+    // Glow backdrop
+    const glow = hudCtx.createRadialGradient(px, py, 0, px, py, r * 3);
+    glow.addColorStop(0, `${color}55`);
+    glow.addColorStop(1, `${color}00`);
+    hudCtx.fillStyle = glow;
+    hudCtx.beginPath();
+    hudCtx.arc(px, py, r * 3, 0, Math.PI * 2);
+    hudCtx.fill();
+
+    // Solid dot
+    hudCtx.beginPath();
+    hudCtx.arc(px, py, r, 0, Math.PI * 2);
+    hudCtx.fillStyle = isWrist ? '#ffffff' : color;
+    hudCtx.fill();
+  });
+
+  // ── Gesture label near wrist ──────────────────────────────
+  const disp = GESTURE_DISPLAY[gesture];
+  if (disp) {
+    const wristX = (1 - lm[0].x) * w;
+    const wristY = lm[0].y * h + 28;
+    hudCtx.save();
+    hudCtx.font = '700 11px Orbitron, sans-serif';
+    hudCtx.textAlign = 'center';
+    // Background pill
+    const txtW = hudCtx.measureText(disp.label).width;
+    hudCtx.fillStyle = 'rgba(2, 5, 8, 0.7)';
+    const pill = { x: wristX - txtW/2 - 10, y: wristY - 14, w: txtW + 20, h: 22, r: 11 };
+    hudCtx.beginPath();
+    hudCtx.roundRect(pill.x, pill.y, pill.w, pill.h, pill.r);
+    hudCtx.fill();
+    // Label text
+    hudCtx.fillStyle = disp.color;
+    hudCtx.shadowColor  = disp.color;
+    hudCtx.shadowBlur   = 8;
+    hudCtx.fillText(disp.label, wristX, wristY);
+    hudCtx.restore();
+  }
+}
+
+function drawHUD(time) {
+  const w = hudCanvas.width, h = hudCanvas.height;
+  hudCtx.clearRect(0, 0, w, h);
+
+  if (isHandDetected) {
+    ['left', 'right'].forEach((side, idx) => {
+      const hand = handsData[side];
+      if (!hand.detected || !hand.landmarks) return;
+      const lm = hand.landmarks;
+
+      // Pick a color per side: left = cyan, right = magenta-pink
+      const skeletonColor = side === 'left' ? '#00e5ff' : '#ff5599';
+
+      // ── Palm glow aura ──────────────────────────────────────
+      const palm = lm[9];
+      const px = (1 - palm.x) * w, py = palm.y * h;
+      const glowR = 90 + Math.sin(time * 3 + idx) * 10;
+      const aura = hudCtx.createRadialGradient(px, py, 0, px, py, glowR);
+      aura.addColorStop(0, `${skeletonColor}28`);
+      aura.addColorStop(1, `${skeletonColor}00`);
+      hudCtx.fillStyle = aura;
       hudCtx.beginPath();
-      hudCtx.arc((1.0 - pt.x) * width, pt.y * height, 5, 0, Math.PI * 2);
+      hudCtx.arc(px, py, glowR, 0, Math.PI * 2);
       hudCtx.fill();
-      
-      if ([4, 8, 12, 16, 20].includes(i)) {
-        hudCtx.strokeStyle = 'rgba(255, 0, 127, 0.8)';
-        hudCtx.lineWidth = 1.5;
+
+      // ── Hand skeleton ───────────────────────────────────────
+      drawHandSkeleton(lm, hand.gesture, skeletonColor, w, h);
+
+      // ── Pinch beam: line between thumb tip ↔ index tip ─────
+      if (hand.gesture === 'PINCH') {
+        const t4 = lm[4], t8 = lm[8];
+        const x4 = (1 - t4.x) * w, y4 = t4.y * h;
+        const x8 = (1 - t8.x) * w, y8 = t8.y * h;
+        const pinchGrad = hudCtx.createLinearGradient(x4, y4, x8, y8);
+        pinchGrad.addColorStop(0, '#00e5ffdd');
+        pinchGrad.addColorStop(0.5, '#ffffff');
+        pinchGrad.addColorStop(1, '#00e5ffdd');
+        hudCtx.strokeStyle = pinchGrad;
+        hudCtx.lineWidth = 3;
         hudCtx.beginPath();
-        hudCtx.arc((1.0 - pt.x) * width, pt.y * height, 10, 0, Math.PI * 2);
+        hudCtx.moveTo(x4, y4);
+        hudCtx.lineTo(x8, y8);
         hudCtx.stroke();
+        // Spark circle at pinch point
+        const mx = (x4 + x8) / 2, my = (y4 + y8) / 2;
+        const spark = hudCtx.createRadialGradient(mx, my, 0, mx, my, 18);
+        spark.addColorStop(0, `rgba(255,255,255,${0.7 + Math.sin(time*10)*0.2})`);
+        spark.addColorStop(1, 'rgba(0,229,255,0)');
+        hudCtx.fillStyle = spark;
+        hudCtx.beginPath();
+        hudCtx.arc(mx, my, 18, 0, Math.PI * 2);
+        hudCtx.fill();
       }
-    }
+
+      // ── Index point: ray from fingertip ────────────────────
+      if (hand.gesture === 'INDEX_POINT') {
+        const tip  = lm[8], base = lm[5];
+        const tx = (1 - tip.x)  * w, ty  = tip.y  * h;
+        const bx = (1 - base.x) * w, by_ = base.y * h;
+        const dx = tx - bx, dy = ty - by_;
+        const len = Math.sqrt(dx*dx + dy*dy) || 1;
+        const ex = tx + (dx/len) * 120, ey = ty + (dy/len) * 120;
+        const ray = hudCtx.createLinearGradient(tx, ty, ex, ey);
+        ray.addColorStop(0, '#ffcc00cc');
+        ray.addColorStop(1, '#ffcc0000');
+        hudCtx.strokeStyle = ray;
+        hudCtx.lineWidth = 2;
+        hudCtx.setLineDash([6, 4]);
+        hudCtx.beginPath();
+        hudCtx.moveTo(tx, ty);
+        hudCtx.lineTo(ex, ey);
+        hudCtx.stroke();
+        hudCtx.setLineDash([]);
+      }
+    });
+  }
+
+  // ── Face lock box ─────────────────────────────────────
+  drawFaceLockBox(time, w, h);
+
+  // ── Spawn pulse border ─────────────────────────────────────
+  if (hudPulseAlpha > 0.01) {
+    hudCtx.strokeStyle = `rgba(0,229,255,${hudPulseAlpha})`;
+    hudCtx.lineWidth = 6;
+    hudCtx.strokeRect(30, 30, w - 60, h - 60);
+    hudPulseAlpha -= 0.025;
   }
 }
 
-// -------------------------------------------------------------
-// WEBSOCKET & YOLO PIPELINE
-// -------------------------------------------------------------
-function initWebSocket() {
-  const wsStatus = document.getElementById('connection-status');
-  const wsVal = wsStatus.querySelector('.telemetry-value');
-  const wsDot = wsStatus.querySelector('.status-dot');
-  
-  wsConnection = new WebSocket('ws://localhost:8000/ws');
-  
-  wsConnection.onopen = () => {
-    wsVal.innerText = "CONNECTED";
-    wsDot.className = "status-dot online";
-    transmitVideoFrame();
-  };
-  
-  wsConnection.onclose = () => {
-    wsVal.innerText = "DISCONNECTED";
-    wsDot.className = "status-dot offline";
-    if (starkOSRunning) {
-      setTimeout(initWebSocket, 5000);
-    }
-  };
-  
-  wsConnection.onerror = (err) => {
-    console.error(err);
-  };
-  
-  wsConnection.onmessage = (event) => {
-    const response = JSON.parse(event.data);
-    if (response.detections) {
-      processDetections(response.detections);
-    }
-  };
-}
+// =============================================================
+// FACE LOCK BOX
+// Pink scanning corner brackets + TARGET LOCKED HUD text
+// Matches the reference image exactly
+// =============================================================
+function drawFaceLockBox(time, w, h) {
+  if (!faceBoundingBox) {
+    faceConfidence = Math.max(0, faceConfidence - 1.5);
+    return;
+  }
+  // EMA-smooth confidence so it rises cinematically
+  faceConfidence += (faceConfidenceTarget - faceConfidence) * 0.04;
 
-function transmitVideoFrame() {
-  if (!starkOSRunning || !wsConnection || wsConnection.readyState !== WebSocket.OPEN) return;
-  
-  if (isHandDetected && activeHologramGroup) {
-    const sendCanvas = document.createElement('canvas');
-    sendCanvas.width = 640;
-    sendCanvas.height = 480;
-    const sCtx = sendCanvas.getContext('2d');
-    
-    sCtx.drawImage(segCanvas, 0, 0, 640, 480);
-    sCtx.drawImage(threeCanvas, 0, 0, 640, 480);
-    
-    const base64Img = sendCanvas.toDataURL('image/jpeg', 0.65);
-    
-    const payload = {
-      image: base64Img,
-      hand_detected: isHandDetected,
-      summoned_class: summonedClass
-    };
-    
-    const startTime = performance.now();
-    wsConnection.send(JSON.stringify(payload));
-    wsConnection.userData = { startTime: startTime };
-  }
-  
-  setTimeout(transmitVideoFrame, 80);
-}
+  const fb = faceBoundingBox;
+  // MediaPipe face coords are non-mirrored; camera feed IS mirrored so flip X
+  const cx = (1 - fb.xCenter) * w;
+  const cy = fb.yCenter * h;
+  const bw = fb.width  * w;
+  const bh = fb.height * h;
 
-function processDetections(detections) {
-  if (!starkOSRunning) return;
-  
-  if (wsConnection.userData && wsConnection.userData.startTime) {
-    const lat = Math.round(performance.now() - wsConnection.userData.startTime);
-    document.getElementById('latency-value').innerText = `${lat} ms`;
-  }
-  
-  let matchClass = '';
-  switch (summonedClass) {
-    case 'car': matchClass = 'car'; break;
-    case 'earth':
-    case 'planet': matchClass = 'sports ball'; break;
-    case 'drone': matchClass = 'aeroplane'; break;
-    case 'sword': matchClass = 'knife'; break;
-  }
-  
-  let targetDet = null;
-  if (matchClass !== '') {
-    const matches = detections.filter(d => d.class === matchClass);
-    if (matches.length > 0) {
-      targetDet = matches.reduce((prev, current) => (prev.confidence > current.confidence) ? prev : current);
-    }
-  }
-  
-  if (!targetDet && detections.length > 0) {
-    targetDet = detections.reduce((prev, current) => (prev.confidence > current.confidence) ? prev : current);
-  }
-  
-  if (targetDet) {
-    let mappedLabel = targetDet.class.toUpperCase();
-    if (targetDet.class === 'sports ball') {
-      mappedLabel = summonedClass === 'earth' ? 'HOLOGRAPHIC EARTH' : 'PLANET SATURN';
-    } else if (targetDet.class === 'aeroplane') {
-      mappedLabel = 'AI DRONE';
-    } else if (targetDet.class === 'knife' || targetDet.class === 'scissors') {
-      mappedLabel = 'PLASMA SWORD';
-    } else if (targetDet.class === 'car') {
-      mappedLabel = 'HOVER CAR';
-    } else if (targetDet.class === 'person' || targetDet.class === 'teddy bear') {
-      mappedLabel = 'AI ASSISTANT'; // Renamed (Upgrade 5)
-    }
-    
-    activeDetection = {
-      box: targetDet.box,
-      confidence: targetDet.confidence,
-      class: mappedLabel
-    };
-    
-    updateScannerHUD(mappedLabel, targetDet.confidence);
-  } else {
-    simulateYOLODetection();
-  }
-}
+  const padX = bw * 0.35, padY = bh * 0.45;
+  const rx = cx - bw/2 - padX;
+  const ry = cy - bh/2 - padY;
+  const rw = bw + padX * 2;
+  const rh = bh + padY * 2;
+  const cs = Math.min(rw, rh) * 0.22;
 
-function drawHUDOverlay() {
-  const width = hudCanvas.width;
-  const height = hudCanvas.height;
-  
-  if (isHandDetected && activeHologramGroup) {
-    // Only show HUD targeting overlays in Content Mode / Interview Mode (Upgrade 3)
-    drawHoloTargetLock();
-    
-    let box = null;
-    let label = summonedClass.toUpperCase();
-    let conf = 0.98;
-    
-    if (inferenceMode === 'backend' && activeDetection) {
-      const b = activeDetection.box;
-      const x1 = (b[0] / 640.0) * width;
-      const y1 = (b[1] / 480.0) * height;
-      const w = ((b[2] - b[0]) / 640.0) * width;
-      const h = ((b[3] - b[1]) / 480.0) * height;
-      box = { x: x1, y: y1, w: w, h: h };
-      label = activeDetection.class;
-      conf = activeDetection.confidence;
-    } else {
-      box = calculateProjectedBoundingBox();
-    }
-    
-    if (box) {
-      hudCtx.strokeStyle = 'rgba(255, 0, 127, 0.8)';
-      hudCtx.lineWidth = 2;
-      hudCtx.shadowColor = 'rgba(255, 0, 127, 0.5)';
-      hudCtx.shadowBlur = 10;
-      
-      const len = Math.min(box.w, box.h) * 0.2;
-      
-      // Top Left
-      hudCtx.beginPath();
-      hudCtx.moveTo(box.x, box.y + len);
-      hudCtx.lineTo(box.x, box.y);
-      hudCtx.lineTo(box.x + len, box.y);
-      hudCtx.stroke();
-      
-      // Top Right
-      hudCtx.beginPath();
-      hudCtx.moveTo(box.x + box.w - len, box.y);
-      hudCtx.lineTo(box.x + box.w, box.y);
-      hudCtx.lineTo(box.x + box.w, box.y + len);
-      hudCtx.stroke();
-      
-      // Bottom Left
-      hudCtx.beginPath();
-      hudCtx.moveTo(box.x, box.y + box.h - len);
-      hudCtx.lineTo(box.x, box.y + box.h);
-      hudCtx.lineTo(box.x + len, box.y + box.h);
-      hudCtx.stroke();
-      
-      // Bottom Right
-      hudCtx.beginPath();
-      hudCtx.moveTo(box.x + box.w - len, box.y + box.h);
-      hudCtx.lineTo(box.x + box.w, box.y + box.h);
-      hudCtx.lineTo(box.x + box.w, box.y + box.h - len);
-      hudCtx.stroke();
-      
-      hudCtx.fillStyle = 'rgba(255, 0, 127, 0.05)';
-      hudCtx.fillRect(box.x, box.y, box.w, box.h);
-      
-      hudCtx.fillStyle = 'rgba(255, 0, 127, 0.85)';
-      hudCtx.fillRect(box.x, box.y - 20, Math.max(160, box.w * 0.55), 20);
-      
-      hudCtx.shadowBlur = 0;
-      hudCtx.fillStyle = '#ffffff';
-      hudCtx.font = `bold 10px Orbitron`;
-      hudCtx.fillText(`TARGET LOCKED: ${label} [${(conf * 100).toFixed(1)}%]`, box.x + 8, box.y - 6);
-      
-      const scannerHUD = document.getElementById('scanner-hud');
-      scannerHUD.style.left = `${box.x + box.w + 15}px`;
-      scannerHUD.style.top = `${box.y}px`;
-    }
-  }
-}
+  const pulse = 0.75 + Math.sin(time * 5) * 0.25;
+  const pink  = `rgba(255, 30, 110, ${pulse})`;
 
-function drawHoloTargetLock() {
-  const width = hudCanvas.width;
-  const height = hudCanvas.height;
-  
-  const tempV = hologramPivot.position.clone();
-  tempV.project(camera);
-  
-  const x = (tempV.x * 0.5 + 0.5) * width;
-  const y = (-(tempV.y * 0.5) + 0.5) * height;
-  
-  hudCtx.strokeStyle = 'rgba(0, 229, 255, 0.5)';
-  hudCtx.lineWidth = 1.0;
+  hudCtx.save();
+  hudCtx.lineWidth = 2.5;
+  hudCtx.strokeStyle = pink;
+  hudCtx.lineCap = "square";
+
+  // Four corner brackets
   hudCtx.beginPath();
-  hudCtx.arc(x, y, 20, 0, Math.PI * 2);
+  hudCtx.moveTo(rx, ry + cs); hudCtx.lineTo(rx, ry); hudCtx.lineTo(rx + cs, ry);
   hudCtx.stroke();
-  
   hudCtx.beginPath();
-  hudCtx.arc(x, y, 4, 0, Math.PI * 2);
-  hudCtx.fillStyle = 'rgba(0, 229, 255, 0.8)';
+  hudCtx.moveTo(rx + rw - cs, ry); hudCtx.lineTo(rx + rw, ry); hudCtx.lineTo(rx + rw, ry + cs);
+  hudCtx.stroke();
+  hudCtx.beginPath();
+  hudCtx.moveTo(rx, ry + rh - cs); hudCtx.lineTo(rx, ry + rh); hudCtx.lineTo(rx + cs, ry + rh);
+  hudCtx.stroke();
+  hudCtx.beginPath();
+  hudCtx.moveTo(rx + rw - cs, ry + rh); hudCtx.lineTo(rx + rw, ry + rh); hudCtx.lineTo(rx + rw, ry + rh - cs);
+  hudCtx.stroke();
+
+  // Faint dashed full rect
+  hudCtx.strokeStyle = "rgba(255, 30, 110, 0.15)";
+  hudCtx.lineWidth = 1;
+  hudCtx.setLineDash([4, 7]);
+  hudCtx.strokeRect(rx, ry, rw, rh);
+  hudCtx.setLineDash([]);
+
+  // Animated scan line sweeping down the box
+  const scanY = ry + ((time * 0.55) % 1) * rh;
+  const sg = hudCtx.createLinearGradient(rx, scanY, rx + rw, scanY);
+  sg.addColorStop(0,    "rgba(255,30,110,0)");
+  sg.addColorStop(0.35, `rgba(255,80,140,${0.5 * pulse})`);
+  sg.addColorStop(0.65, `rgba(255,80,140,${0.5 * pulse})`);
+  sg.addColorStop(1,    "rgba(255,30,110,0)");
+  hudCtx.strokeStyle = sg;
+  hudCtx.lineWidth = 1.5;
+  hudCtx.beginPath();
+  hudCtx.moveTo(rx, scanY); hudCtx.lineTo(rx + rw, scanY);
+  hudCtx.stroke();
+
+  // TARGET LOCKED label
+  const planet = PLANET_LIST[currentPlanetIndex];
+  const pName  = planet ? planet.name.toUpperCase() : "EARTH";
+  const pct    = Math.min(99, Math.round(faceConfidence));
+  const label  = `TARGET LOCKED: HOLOGRAPHIC ${pName} (${pct}%)`;
+
+  hudCtx.font = "700 10px Orbitron, monospace";
+  hudCtx.textAlign = "left";
+  const txtW = hudCtx.measureText(label).width;
+  const lblX = rx, lblY = ry - 8;
+
+  hudCtx.fillStyle = `rgba(200, 0, 60, ${0.9 * pulse})`;
+  hudCtx.beginPath();
+  hudCtx.roundRect(lblX, lblY - 16, txtW + 20, 20, 4);
   hudCtx.fill();
-  
-  hudCtx.beginPath();
-  hudCtx.moveTo(x - 30, y); hudCtx.lineTo(x - 10, y);
-  hudCtx.moveTo(x + 10, y); hudCtx.lineTo(x + 30, y);
-  hudCtx.moveTo(x, y - 30); hudCtx.lineTo(x, y - 10);
-  hudCtx.moveTo(x, y + 10); hudCtx.lineTo(x, y + 30);
-  hudCtx.stroke();
-}
 
-function calculateProjectedBoundingBox() {
-  const width = hudCanvas.width;
-  const height = hudCanvas.height;
-  const pos = activeHologramGroup.getWorldPosition(new THREE.Vector3());
-  const screenPos = pos.clone().project(camera);
-  const x = (screenPos.x * 0.5 + 0.5) * width;
-  const y = (-(screenPos.y * 0.5) + 0.5) * height;
-  const scale = hologramPivot.scale.x;
-  const distance = camera.position.distanceTo(pos);
-  const baseSize = 250;
-  const size = (baseSize * scale) / distance;
-  
-  return { x: x - size / 2.0, y: y - size / 2.0 - 20, w: size, h: size };
-}
+  hudCtx.fillStyle = "#ffffff";
+  hudCtx.shadowColor = "#ff1060";
+  hudCtx.shadowBlur  = 6;
+  hudCtx.fillText(label, lblX + 10, lblY - 1);
+  hudCtx.shadowBlur  = 0;
 
-function simulateYOLODetection() {
-  activeDetection = null;
-  let customLabel = summonedClass.toUpperCase();
-  if (summonedClass === 'earth') customLabel = 'HOLOGRAPHIC EARTH';
-  if (summonedClass === 'planet') customLabel = 'PLANET SATURN';
-  if (summonedClass === 'drone') customLabel = 'AI DRONE';
-  if (summonedClass === 'ai_assistant') customLabel = 'AI ASSISTANT';
-  if (summonedClass === 'sword') customLabel = 'PLASMA SWORD';
-  if (summonedClass === 'car') customLabel = 'HOVER CAR';
-  if (summonedClass === 'cube') customLabel = 'HYPERCUBE';
-  
-  updateScannerHUD(customLabel, 0.95 + Math.random() * 0.04);
-}
-
-function updateScannerHUD(targetClass, confidence) {
-  const scannerHUD = document.getElementById('scanner-hud');
-  scannerHUD.classList.remove('hidden');
-  document.getElementById('scan-target').innerText = targetClass;
-  document.getElementById('scan-confidence').innerText = `${(confidence * 100).toFixed(1)}%`;
-}
-
-// -------------------------------------------------------------
-// HUD MODE CONTROLLER (UPGRADE 3 & 12)
-// -------------------------------------------------------------
-function setHUDMode(mode) {
-  hudMode = mode;
-  
-  // Sync buttons styles in footer
-  document.querySelectorAll('.hud-footer .footer-btn').forEach(btn => {
-    btn.classList.remove('active');
+  // Corner dots
+  [[rx, ry], [rx+rw, ry], [rx, ry+rh], [rx+rw, ry+rh]].forEach(([px, py]) => {
+    hudCtx.beginPath();
+    hudCtx.arc(px, py, 4, 0, Math.PI * 2);
+    hudCtx.fillStyle = pink;
+    hudCtx.fill();
   });
-  
-  const activeBtn = document.getElementById(`btn-mode-${mode}`);
-  if (activeBtn) activeBtn.classList.add('active');
-  
-  const diagPanel = document.getElementById('diagnostics-panel');
-  const leftSidebar = document.getElementById('left-sidebar');
-  const rightPanels = document.getElementById('right-panels');
-  const scannerHUD = document.getElementById('scanner-hud');
-  
-  if (mode === 'content') {
-    // CONTENT MODE: Hide landmarks, skeleton overlays, diagnostics lists (Upgrade 3 & 11)
-    showLandmarks = false;
-    diagPanel.classList.add('hidden');
-    leftSidebar.classList.remove('hidden');
-    rightPanels.classList.remove('hidden');
-  } else if (mode === 'interview') {
-    // INTERVIEW MODE: Show landmarks, skeletons, diagnostics telemetry (Upgrade 12)
-    showLandmarks = true;
-    diagPanel.classList.remove('hidden');
-    leftSidebar.classList.remove('hidden');
-    rightPanels.classList.remove('hidden');
-  } else if (mode === 'developer') {
-    // DEV MODE: Show full diagnostics, skeletons, and YOLO locks
-    showLandmarks = true;
-    diagPanel.classList.remove('hidden');
-    leftSidebar.classList.remove('hidden');
-    rightPanels.classList.remove('hidden');
-  }
+
+  hudCtx.restore();
 }
 
-// -------------------------------------------------------------
-// AI KNOWLEDGE DATABASE
-// -------------------------------------------------------------
-function updateKnowledgeHUD(type) {
-  // Support renamed AI Assistant key
-  const profileKey = type === 'ai_assistant' ? 'ai_assistant' : type;
-  
-  const api_key = localStorage.getItem('gemini_api_key');
-  
-  fetch('/api/facts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ object_name: profileKey, api_key: api_key })
-  })
-  .then(res => res.json())
-  .then(data => {
-    const profile = objectProfiles[profileKey] || data;
-    displayObjectFacts(profileKey, profile);
-  })
-  .catch(err => {
-    const profile = objectProfiles[profileKey] || LOCAL_FACTS[profileKey];
-    displayObjectFacts(profileKey, profile);
-  });
+// =============================================================
+// PLANET LABEL
+// =============================================================
+function updatePlanetLabel() {
+  const planet = PLANET_LIST[currentPlanetIndex];
+  if (!planet) return;
+  document.getElementById('planet-emoji').textContent = planet.emoji;
+  document.getElementById('planet-name').textContent  = planet.name;
+
+  const label = document.getElementById('planet-label');
+  label.classList.add('hidden');
+  setTimeout(() => label.classList.remove('hidden'), 50);
 }
 
-function displayObjectFacts(type, data) {
-  if (!data) return;
-  
-  const titleElem = document.getElementById('obj-title');
-  titleElem.innerText = data.title || `HOLOGRAPHIC ${type.toUpperCase()}`;
-  
-  const attrs = data.attributes || {};
-  const keys = Object.keys(attrs);
-  
-  for (let i = 1; i <= 4; i++) {
-    const cell = document.getElementById(`spec-${i}`);
-    if (cell) {
-      const key = keys[i - 1];
-      if (key) {
-        cell.previousElementSibling.innerText = key;
-        cell.innerText = attrs[key];
-        cell.parentElement.style.display = 'flex';
-      } else {
-        cell.parentElement.style.display = 'none';
-      }
+// =============================================================
+// HINT SYSTEM
+// =============================================================
+function setHint(text) {
+  const el = document.getElementById('gesture-hint-text');
+  if (el) el.textContent = text;
+  const hint = document.getElementById('gesture-hint');
+  if (hint) {
+    hint.classList.remove('fading');
+    clearTimeout(hintFadeTimeout);
+    if (text) {
+      hintFadeTimeout = setTimeout(() => hint.classList.add('fading'), 3000);
     }
   }
-  
-  typewriteText('obj-description', data.description || '');
-  typewriteText('obj-use-case', data.use_case || '');
-  typewriteText('obj-fact', data.fact || '');
 }
 
-function typewriteText(elementId, text) {
-  const elem = document.getElementById(elementId);
-  if (!elem) return;
-  elem.innerText = '';
-  let index = 0;
-  function type() {
-    if (index < text.length) {
-      elem.innerText += text.charAt(index);
-      index++;
-      setTimeout(type, 10);
-    }
-  }
-  type();
+function cycleHint() {
+  setHint(HINTS[hintIndex % HINTS.length]);
+  hintIndex++;
+  hintTimeout = setTimeout(cycleHint, 5000);
 }
 
-function saveApiKey() {
-  const key = document.getElementById('gemini-api-key').value.trim();
-  if (key) {
-    localStorage.setItem('gemini_api_key', key);
-    alert("Gemini Developer API Key saved.");
-  } else {
-    localStorage.removeItem('gemini_api_key');
-    alert("API Key cleared.");
-  }
+// =============================================================
+// NOTIFICATION TOAST
+// =============================================================
+function showToast(text) {
+  const toast = document.createElement('div');
+  toast.className = 'hud-toast';
+  toast.textContent = text;
+  document.body.appendChild(toast);
+  setTimeout(() => toast.remove(), 2200);
 }
 
-function toggleBackendMode() {
-  const btn = document.getElementById('btn-toggle-backend');
-  if (inferenceMode === 'backend') {
-    inferenceMode = 'simulated';
-    btn.innerHTML = '<span>SWITCH INFERENCE: CLIENT (SIM)</span>';
-    btn.classList.add('action-btn');
-    document.getElementById('latency-value').innerText = '-- ms';
-  } else {
-    inferenceMode = 'backend';
-    btn.innerHTML = '<span>SWITCH INFERENCE: BACKEND</span>';
-    btn.classList.remove('action-btn');
-  }
-}
-
-function toggleLandmarks() {
-  const btn = document.getElementById('btn-toggle-landmarks');
-  showLandmarks = !showLandmarks;
-  btn.innerHTML = showLandmarks ? '<span>HIDE LANDMARKS</span>' : '<span>SHOW LANDMARKS</span>';
-}
-
-// -------------------------------------------------------------
-// SCREENSHOT ENGINE
-// -------------------------------------------------------------
-function triggerScreenshot() {
-  const width = window.innerWidth;
-  const height = window.innerHeight;
-  
-  const snapCanvas = document.createElement('canvas');
-  snapCanvas.width = width;
-  snapCanvas.height = height;
-  const sCtx = snapCanvas.getContext('2d');
-  
-  sCtx.drawImage(segCanvas, 0, 0, width, height);
-  sCtx.drawImage(threeCanvas, 0, 0, width, height);
-  sCtx.drawImage(hudCanvas, 0, 0, width, height);
-  
-  const imgData = snapCanvas.toDataURL('image/png');
-  
-  const flash = document.getElementById('flash-overlay');
-  flash.style.opacity = '1';
-  setTimeout(() => { flash.style.opacity = '0'; }, 300);
-  
-  const link = document.createElement('a');
-  link.download = `stark_os_screenshot_${Date.now()}.png`;
-  link.href = imgData;
-  link.click();
-  
-  fetch('/api/save_screenshot', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      image: imgData,
-      filename: `screenshot_${Date.now()}.png`
-    })
-  })
-  .then(res => res.json())
-  .then(res => {
-    screenshotsCount++;
-    document.getElementById('diag-screenshots-count').innerText = `${screenshotsCount} SAVED`;
-    triggerHUDNotification("SCREENSHOT SAVED");
-  })
-  .catch(err => {
-    console.error("Failed to upload screenshot: ", err);
-  });
-}
-
-function triggerHUDNotification(text) {
-  hudPulseAlpha = 1.0;
-  const note = document.createElement('div');
-  note.className = 'scanner-panel';
-  note.style.position = 'absolute';
-  note.style.top = '100px';
-  note.style.left = 'calc(50% - 140px)';
-  note.style.zIndex = '15';
-  note.style.border = '1px solid #00ff66';
-  note.style.boxShadow = '0 0 15px rgba(0, 255, 102, 0.4)';
-  note.innerHTML = `<div class="scanner-header" style="color:#00ff66;">SYSTEM NOTIFICATION</div>
-                    <div style="font-size:11px;text-align:center;font-weight:bold;color:#fff;">${text}</div>`;
-  document.body.appendChild(note);
-  setTimeout(() => { note.remove(); }, 2000);
-}
-
-// -------------------------------------------------------------
-// SCREEN RECORDING SYSTEM
-// -------------------------------------------------------------
+// =============================================================
+// RECORDING
+// =============================================================
 function toggleRecording() {
-  const btn = document.getElementById('btn-record');
-  const txt = document.getElementById('record-btn-text');
-  const statsHUD = document.getElementById('record-stats-hud');
-  
+  const btn  = document.getElementById('btn-record');
+  const lbl  = document.getElementById('record-label');
+  const timer = document.getElementById('rec-timer');
+
   if (!recordingActive) {
     recordedChunks = [];
-    
-    const width = window.innerWidth;
-    const height = window.innerHeight;
-    const captureCanvas = document.createElement('canvas');
-    captureCanvas.width = 1280; 
-    captureCanvas.height = 720;
-    const cCtx = captureCanvas.getContext('2d');
-    
-    const canvasStream = captureCanvas.captureStream(30); 
-    
-    const drawCaptureInterval = setInterval(() => {
-      if (!recordingActive) {
-        clearInterval(drawCaptureInterval);
-        return;
-      }
+    const cap = document.createElement('canvas');
+    cap.width = 1280; cap.height = 720;
+    const cCtx = cap.getContext('2d');
+
+    const stream = cap.captureStream(30);
+    const drawInterval = setInterval(() => {
+      if (!recordingActive) { clearInterval(drawInterval); return; }
       cCtx.clearRect(0,0,1280,720);
-      cCtx.drawImage(segCanvas, 0, 0, 1280, 720);
-      cCtx.drawImage(threeCanvas, 0, 0, 1280, 720);
-      cCtx.drawImage(hudCanvas, 0, 0, 1280, 720);
+      cCtx.drawImage(segCanvas, 0,0,1280,720);
+      cCtx.drawImage(threeCanvas, 0,0,1280,720);
     }, 33);
-    
-    let options = { mimeType: 'video/webm;codecs=vp8' };
-    try {
-      mediaRecorder = new MediaRecorder(canvasStream, options);
-    } catch (e) {
-      mediaRecorder = new MediaRecorder(canvasStream);
-    }
-    
-    mediaRecorder.ondataavailable = (event) => {
-      if (event.data && event.data.size > 0) {
-        recordedChunks.push(event.data);
-      }
-    };
-    
+
+    let opts = { mimeType: 'video/webm;codecs=vp8' };
+    try { mediaRecorder = new MediaRecorder(stream, opts); }
+    catch(e) { mediaRecorder = new MediaRecorder(stream); }
+
+    mediaRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) recordedChunks.push(e.data); };
     mediaRecorder.onstop = () => {
       const blob = new Blob(recordedChunks, { type: 'video/webm' });
-      const sizeMB = (blob.size / (1024 * 1024)).toFixed(2);
-      document.getElementById('rec-size').innerText = `${sizeMB} MB`;
-      
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `stark_os_reel_${Date.now()}.webm`;
-      a.click();
-      
-      const formData = new FormData();
-      formData.append('file', blob, `video_${Date.now()}.webm`);
-      formData.append('object_name', summonedClass);
-      formData.append('scale', hologramPivot.scale.x.toString());
-      formData.append('rotation', hologramPivot.rotation.y.toString());
-      formData.append('background', activeBackground);
-      
-      fetch('/api/save_recording', {
-        method: 'POST',
-        body: formData
-      })
-      .then(res => res.json())
-      .then(res => {
-        triggerHUDNotification("EXPORT PACKAGE GENERATED");
-      })
-      .catch(err => {
-        console.error("Failed to save recording package: ", err);
-      });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href = url; a.download = `stark_os_${Date.now()}.webm`; a.click();
+      showToast('RECORDING SAVED');
     };
-    
+
     mediaRecorder.start();
-    recordingActive = true;
-    
-    btn.classList.add('recording');
-    txt.innerText = "STOP RECORDING";
-    statsHUD.classList.remove('hidden');
-    
-    recordStartTime = performance.now();
+    recordingActive  = true;
+    recordStartTime  = performance.now();
+    btn.classList.add('active');
+    lbl.textContent = 'STOP';
+    timer.classList.remove('hidden');
+
     recordTimerInterval = setInterval(() => {
-      const elapsed = Math.round((performance.now() - recordStartTime) / 1000);
-      const min = Math.floor(elapsed / 60).toString().padStart(2, '0');
-      const sec = (elapsed % 60).toString().padStart(2, '0');
-      document.getElementById('rec-duration').innerText = `${min}:${sec}`;
+      const s = Math.round((performance.now() - recordStartTime) / 1000);
+      timer.textContent = `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
     }, 1000);
-    
+
   } else {
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      mediaRecorder.stop();
-    }
+    if (mediaRecorder && mediaRecorder.state !== 'inactive') mediaRecorder.stop();
     recordingActive = false;
-    
-    btn.classList.remove('recording');
-    txt.innerText = "START RECORDING";
+    btn.classList.remove('active');
+    lbl.textContent = 'REC';
+    timer.classList.add('hidden');
     clearInterval(recordTimerInterval);
   }
 }
 
-// -------------------------------------------------------------
-// AUTOMATED DEMO MODE SEQUENCE
-// -------------------------------------------------------------
-function triggerAutoDemoMode() {
-  if (autoDemoActive) {
-    clearInterval(autoDemoTimer);
-    autoDemoActive = false;
-    document.getElementById('btn-auto-demo').classList.remove('recording');
-    triggerHUDNotification("DEMO MODE HALTED");
-    return;
-  }
-  
-  autoDemoActive = true;
-  document.getElementById('btn-auto-demo').classList.add('recording');
-  triggerHUDNotification("DEMO MODE BOOTED");
-  
-  summonObject('earth');
-  
-  let step = 0;
-  autoDemoTimer = setInterval(() => {
-    if (!autoDemoActive) {
-      clearInterval(autoDemoTimer);
-      return;
-    }
-    
-    step++;
-    if (step === 1) {
-      hologramPivot.scale.set(1.8, 1.8, 1.8);
-      setTimeout(() => { triggerScreenshot(); }, 1000);
-    } else if (step === 2) {
-      summonObject('drone');
-    } else if (step === 3) {
-      hologramPivot.scale.set(1.5, 1.5, 1.5);
-      setTimeout(() => { triggerScreenshot(); }, 1000);
-    } else if (step === 4) {
-      summonObject('ai_assistant'); // Renamed key (Upgrade 5)
-    } else if (step === 5) {
-      setTimeout(() => { triggerScreenshot(); }, 1000);
-    } else if (step === 6) {
-      summonObject('earth');
-      autoDemoActive = false;
-      document.getElementById('btn-auto-demo').classList.remove('recording');
-      triggerHUDNotification("DEMO COMPLETED");
-      clearInterval(autoDemoTimer);
-    }
-  }, 4000); 
-}
+// =============================================================
+// SCREENSHOT
+// =============================================================
+function triggerScreenshot() {
+  isScreenshotFlashActive = true;
 
-// -------------------------------------------------------------
-// CUSTOM MODEL UPLOADER
-// -------------------------------------------------------------
-function handleCustomModelUpload(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-  
-  const statusElem = document.getElementById('file-upload-status');
-  statusElem.innerText = `Loading: ${file.name}`;
-  
-  const reader = new FileReader();
-  const fileExtension = file.name.split('.').pop().toLowerCase();
-  
-  if (fileExtension === 'glb' || fileExtension === 'gltf') {
-    reader.onload = function(e) {
-      const contents = e.target.result;
-      const loader = new THREE.GLTFLoader();
-      loader.parse(contents, '', (gltf) => {
-        setupUploadedModel(gltf.scene, file.name);
-      }, (err) => {
-        statusElem.innerText = "Error parsing GLTF/GLB";
-        console.error(err);
+  // Brief engage of AR Showcase framing for the thumbnail crop
+  const wasShowcase = arShowcaseActive;
+  if (!wasShowcase) _setShowcaseCrop(true);
+
+  setTimeout(() => {
+    const snap = document.createElement('canvas');
+    snap.width  = window.innerWidth;
+    snap.height = window.innerHeight;
+    const sCtx = snap.getContext('2d');
+    sCtx.drawImage(segCanvas, 0, 0, snap.width, snap.height);
+    sCtx.drawImage(threeCanvas, 0, 0, snap.width, snap.height);
+
+    // Cinematic flash: fast in, slow fade-out
+    const flash = document.getElementById('flash-overlay');
+    flash.classList.remove('fading-out');
+    flash.style.opacity = '1';
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        flash.classList.add('fading-out');
+        flash.style.opacity = '0';
       });
-    };
-    reader.readAsArrayBuffer(file);
-  } else if (fileExtension === 'obj') {
-    reader.onload = function(e) {
-      const contents = e.target.result;
-      const loader = new THREE.OBJLoader();
-      const model = loader.parse(contents);
-      setupUploadedModel(model, file.name);
-    };
-    reader.readAsText(file);
+    });
+
+    const a = document.createElement('a');
+    a.href = snap.toDataURL('image/png');
+    a.download = `stark_os_${Date.now()}.png`;
+    a.click();
+
+    isScreenshotFlashActive = false;
+    if (!wasShowcase) _setShowcaseCrop(false);
+    showToast('SCREENSHOT SAVED');
+  }, 80);
+}
+
+// =============================================================
+// STARFIELD BACKGROUND
+// =============================================================
+function initStarfield() {
+  const STAR_COUNT = 350;
+  const starGeo = new THREE.BufferGeometry();
+  const positions = new Float32Array(STAR_COUNT * 3);
+  const sizes     = new Float32Array(STAR_COUNT);
+
+  for (let i = 0; i < STAR_COUNT; i++) {
+    // Spread stars in a large sphere shell behind the scene
+    const theta = Math.random() * Math.PI * 2;
+    const phi   = Math.acos(2 * Math.random() - 1);
+    const r     = 80 + Math.random() * 60;
+    positions[i*3]   = Math.sin(phi) * Math.cos(theta) * r;
+    positions[i*3+1] = Math.cos(phi) * r;
+    positions[i*3+2] = Math.sin(phi) * Math.sin(theta) * r - 40; // push behind scene
+    sizes[i] = 0.3 + Math.random() * 0.9;
+  }
+  starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  starGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+  // Sprite texture for each star
+  const sc = document.createElement('canvas');
+  sc.width = sc.height = 16;
+  const sc2 = sc.getContext('2d');
+  const sg = sc2.createRadialGradient(8, 8, 0, 8, 8, 8);
+  sg.addColorStop(0, 'rgba(200, 230, 255, 1)');
+  sg.addColorStop(0.5, 'rgba(150, 200, 255, 0.5)');
+  sg.addColorStop(1, 'rgba(100, 160, 255, 0)');
+  sc2.fillStyle = sg;
+  sc2.fillRect(0, 0, 16, 16);
+  const starTex = new THREE.CanvasTexture(sc);
+
+  const starMat = new THREE.PointsMaterial({
+    size: 0.55,
+    map: starTex,
+    transparent: true,
+    opacity: 0.55,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    sizeAttenuation: true
+  });
+
+  const stars = new THREE.Points(starGeo, starMat);
+  stars.name = 'starfield';
+  scene.add(stars);
+}
+
+// =============================================================
+// AR SHOWCASE MODE
+// =============================================================
+let arShowcaseActive = false;
+let showcaseCropActive = false;
+let _showcaseEmaX = 0, _showcaseEmaY = 0, _showcaseEmaW = 1, _showcaseEmaH = 1;
+const SHOWCASE_EMA = 0.07;
+
+function toggleARShowcase() {
+  arShowcaseActive = !arShowcaseActive;
+  const btn   = document.getElementById('btn-ar-showcase');
+  const badge = document.getElementById('showcase-active-badge');
+
+  if (arShowcaseActive) {
+    btn.classList.add('active');
+    badge.classList.add('visible');
+    document.body.classList.add('ar-showcase-active');
+    showToast('AR SHOWCASE ON');
+    _setShowcaseCrop(true);
+  } else {
+    btn.classList.remove('active');
+    badge.classList.remove('visible');
+    document.body.classList.remove('ar-showcase-active');
+    showToast('AR SHOWCASE OFF');
+    _setShowcaseCrop(false);
   }
 }
 
-function setupUploadedModel(object, name) {
-  if (activeHologramGroup) {
-    hologramPivot.remove(activeHologramGroup);
-    disposeHierarchy(activeHologramGroup);
+function _setShowcaseCrop(on) {
+  showcaseCropActive = on;
+  if (!on) {
+    // Reset camera view offset and crop
+    camera.clearViewOffset();
+    targetCrop = { x: 0, y: 0, w: 1, h: 1 };
+    currentCrop = { x: 0, y: 0, w: 1, h: 1 };
   }
-  
-  activeHologramGroup = new THREE.Group();
-  hologramPivot.add(activeHologramGroup);
-  activeHologramGroup.position.copy(grabOffset);
-  
-  const box = new THREE.Box3().setFromObject(object);
-  const size = box.getSize(new THREE.Vector3());
-  const maxDim = Math.max(size.x, size.y, size.z);
-  const scale = 2.4 / maxDim;
-  object.scale.set(scale, scale, scale);
-  
-  const center = box.getCenter(new THREE.Vector3());
-  object.position.x = -center.x * scale;
-  object.position.y = -center.y * scale;
-  object.position.z = -center.z * scale;
-  
-  object.traverse((child) => {
-    if (child.isMesh) {
-      child.material = new THREE.MeshPhongMaterial({
-        color: 0x00e5ff,
-        emissive: 0x002233,
-        wireframe: true,
-        transparent: true,
-        opacity: 0.5
-      });
-    }
-  });
-  
-  activeHologramGroup.add(object);
-  activeHologramGroup.userData = {
-    animate: (time) => { object.rotation.y = time * 0.25; }
-  };
-  
-  document.getElementById('file-upload-status').innerText = `Loaded: ${name}`;
-  
-  displayObjectFacts(name.split('.')[0], {
-    title: name.split('.')[0].toUpperCase(),
-    attributes: { "FORMAT": name.split('.').pop().toUpperCase(), "STATUS": "PARSED" },
-    description: "Custom user-loaded 3D polygonal geometry mesh.",
-    use_case: "Interactive testing and spatial coordinate integration.",
-    fact: "Loaded dynamically in browser using ArrayBuffer parser loaders."
-  });
-  
-  triggerSpawnAnimation();
 }
 
-// -------------------------------------------------------------
-// MAIN RENDER LOOP (60 FPS)
-// -------------------------------------------------------------
+function updateShowcaseFraming() {
+  if (!showcaseCropActive) return;
+
+  const W = segCanvas.width;
+  const H = segCanvas.height;
+
+  // Gather face and hand bounding points in normalized [0,1] space
+  const pts = [];
+
+  // Face
+  if (faceBoundingBox) {
+    const { xCenter, yCenter, width: bw, height: bh } = faceBoundingBox;
+    pts.push({ x: xCenter - bw / 2, y: yCenter - bh / 2 });
+    pts.push({ x: xCenter + bw / 2, y: yCenter + bh / 2 });
+  }
+
+  // Hands (palm center)
+  ['left', 'right'].forEach(side => {
+    const h = handsData[side];
+    if (!h.detected || !h.landmarks) return;
+    const lm = h.landmarks;
+    const cx = (lm[0].x + lm[5].x + lm[9].x + lm[17].x) / 4;
+    const cy = (lm[0].y + lm[5].y + lm[9].y + lm[17].y) / 4;
+    pts.push({ x: 1 - cx, y: cy }); // mirror X
+  });
+
+  if (pts.length === 0) return;
+
+  let minX = 1, maxX = 0, minY = 1, maxY = 0;
+  pts.forEach(p => {
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+  });
+
+  // Add generous padding so the subject isn't too tight
+  const padX = Math.max(0.18, (maxX - minX) * 0.45);
+  const padY = Math.max(0.18, (maxY - minY) * 0.45);
+  let tx = Math.max(0, minX - padX);
+  let ty = Math.max(0, minY - padY);
+  let tw = Math.min(1, maxX + padX) - tx;
+  let th = Math.min(1, maxY + padY) - ty;
+
+  // Force 16:9 aspect ratio for the crop
+  const targetAspect = W / H;
+  if (tw / th > targetAspect) {
+    const newH = tw / targetAspect;
+    ty -= (newH - th) / 2;
+    th  = newH;
+  } else {
+    const newW = th * targetAspect;
+    tx -= (newW - tw) / 2;
+    tw  = newW;
+  }
+  tx = Math.max(0, tx); ty = Math.max(0, ty);
+  tw = Math.min(1 - tx, tw); th = Math.min(1 - ty, th);
+
+  // EMA smoothing
+  const a = SHOWCASE_EMA;
+  _showcaseEmaX = _showcaseEmaX * (1 - a) + tx * a;
+  _showcaseEmaY = _showcaseEmaY * (1 - a) + ty * a;
+  _showcaseEmaW = _showcaseEmaW * (1 - a) + tw * a;
+  _showcaseEmaH = _showcaseEmaH * (1 - a) + th * a;
+
+  const cx_ = _showcaseEmaX * W;
+  const cy_ = _showcaseEmaY * H;
+  const cw_ = _showcaseEmaW * W;
+  const ch_ = _showcaseEmaH * H;
+
+  // Apply to Three.js camera
+  camera.setViewOffset(W, H, cx_, cy_, cw_, ch_);
+
+  // Redraw segCanvas with the same crop
+  const src = segCanvas;
+  segCtx.save();
+  segCtx.clearRect(0, 0, W, H);
+  segCtx.drawImage(
+    src,
+    cx_, cy_, cw_, ch_,  // source rect
+    0, 0, W, H           // fill full canvas
+  );
+  segCtx.restore();
+}
+
+// =============================================================
+// MAIN RENDER LOOP
+// =============================================================
 function animate() {
   requestAnimationFrame(animate);
-  
-  // Skip logic if OS is shut down (Upgrade 1)
   if (!starkOSRunning) return;
-  
+
   const time = performance.now() * 0.001;
-  
-  frameCount++;
-  if (time - lastFpsTime >= 1.0) {
-    fps = frameCount;
-    frameCount = 0;
-    lastFpsTime = time;
-    document.getElementById('fps-value').innerText = fps.toString().padStart(2, '0');
+
+  // Gentle starfield drift
+  const stars = scene.getObjectByName('starfield');
+  if (stars) {
+    stars.rotation.y = time * 0.005;
+    stars.rotation.x = Math.sin(time * 0.003) * 0.02;
   }
-  
-  hudCtx.clearRect(0, 0, hudCanvas.width, hudCanvas.height);
-  
-  if (activeHologramGroup && activeHologramGroup.userData && activeHologramGroup.userData.animate) {
-    activeHologramGroup.userData.animate(time);
+
+  // Animate planet
+  if (activePlanetGroup && activePlanetGroup.userData.animate) {
+    activePlanetGroup.userData.animate(time);
   }
-  
-  updateParticles();
-  
-  // Cinematic camera orbiting sweep in Recording Mode
-  if (recordingActive || autoDemoActive) {
-    camera.position.x = Math.sin(time * 0.4) * 16;
-    camera.position.z = Math.cos(time * 0.4) * 16;
-    camera.lookAt(new THREE.Vector3(0, 1, 0));
+
+  // Update particles
+  updateParticles(time);
+
+  // AR Showcase dynamic framing
+  if (showcaseCropActive && isHandDetected) updateShowcaseFraming();
+
+  // Draw HUD effects
+  drawHUD(time);
+
+  // Render
+  // Clear with alpha=0 each frame so the live camera canvas
+  // behind the Three.js canvas stays visible as background.
+  renderer.setClearColor(0x000000, 0);
+  renderer.clear();
+  if (composer) {
+    composer.render();
   } else {
-    camera.position.set(0, 0, 18);
-    camera.lookAt(new THREE.Vector3(0, 0, 0));
+    renderer.render(scene, camera);
   }
-  
-  if (isHandDetected) {
-    drawHUDOverlay();
-  }
-  
-  if (hudPulseAlpha > 0.01) {
-    hudCtx.strokeStyle = `rgba(0, 229, 255, ${hudPulseAlpha})`;
-    hudCtx.lineWidth = 8 * hudPulseAlpha;
-    hudCtx.strokeRect(40, 40, hudCanvas.width - 80, hudCanvas.height - 80);
-    hudPulseAlpha -= 0.04;
-  }
-  
-  renderer.render(scene, camera);
-}
-
-// Local facts backup
-const LOCAL_FACTS = {
-  "earth": {
-    "title": "HOLOGRAPHIC EARTH",
-    "attributes": { "RADIUS": "6,371 KM", "ORBIT": "107,200 KM/H", "DIST": "149M KM", "POP": "8.1 BILLION" },
-    "description": "A real-time volumetric model of Earth showing active climate tracking, atmospheric vectors, and tectonic fault mapping.",
-    "use_case": "Macro environmental research, logistical flight corridor mapping, and global asset coordination.",
-    "fact": "Earth is the only known planetary body with active plate tectonics and liquid surface oceans."
-  },
-  "sword": {
-    "title": "PLASMA SWORD",
-    "attributes": { "TEMP": "35,000 K", "POWER": "4.2 GigaW", "LENGTH": "1.1 M", "FIELD": "0.85 T" },
-    "description": "A high-frequency tactical plasma blade constrained by a localized toroidal magnetic field emitter.",
-    "use_case": "Close-quarters structural breach containment and precision atomic thermal cutting.",
-    "fact": "Ionized hydrogen particles are magnetically accelerated through a closed feedback loop inside the hilt."
-  },
-  "car": {
-    "title": "HOVER CAR",
-    "attributes": { "SPEED": "340 MPH", "DRIVE": "QUANTUM", "FUEL": "COLD FUSION", "BODY": "AEROGEL" },
-    "description": "A streamlined, autonomous urban hover vehicle using quantum-locking magnetic levitation.",
-    "use_case": "Intra-city rapid transport networks and executive autonomous air shuttle lanes.",
-    "fact": "Quantum locking allows the vehicle to float along pre-defined high-intensity magnetic road lines."
-  },
-  "drone": {
-    "title": "AI DRONE",
-    "attributes": { "FLIGHT": "85 MINS", "COMPUTE": "120 TOPS", "CAMERA": "LIDAR", "ENGINE": "JET TURBINE" },
-    "description": "A fully autonomous surveillance quadcopter drone fitted with on-board computer vision classification nodes.",
-    "use_case": "Precision boundary mapping, agricultural monitoring, and search-and-rescue automation.",
-    "fact": "The drone runs a compressed neural net on-board, allowing real-time navigation in GPS-denied environments."
-  },
-  "ai_assistant": {
-    "title": "AI ASSISTANT",
-    "attributes": { "MODEL": "SYNTH-V5", "RATE": "4.8 EFLOPS", "AXES": "DYNAMIC", "ALTITUDE": "0.6 M" },
-    "description": "A floating mechanical companion module executing Stark OS voice heuristics, memory partitions, and visual diagnostics.",
-    "use_case": "Personal lab assistance, automated code compilation tests, and server hardware diagnostics.",
-    "fact": "Equipped with micro-thrusters and a gyro-stabilized core to maintain flat hover states during manipulation."
-  },
-  "cube": {
-    "title": "HYPERCUBE",
-    "attributes": { "INDEX": "4D TESS", "CAPACITY": "8.4 YB", "CORE": "QUANTUM", "FREQ": "720 GHZ" },
-    "description": "A multi-dimensional volumetric data cube mapping high-density neural matrices and quantum encryption keys.",
-    "use_case": "Volumetric memory visualizing, quantum key cryptography, and server matrix indexing.",
-    "fact": "The model represents a 4-dimensional tesseract rotating through three-dimensional Cartesian space."
-  },
-  "planet": {
-    "title": "PLANET SATURN",
-    "attributes": { "RADIUS": "58,232 KM", "MOONS": "146 ACT", "WIDTH": "282,000 KM", "DAY": "10H 33M" },
-    "description": "A gaseous planet model displaying Saturn's atmospheric bands, ring dust systems, and orbital satellites.",
-    "use_case": "Astrophysics gravity modeling and stellar cartography navigation validation.",
-    "fact": "Saturn's rings are not solid, but are composed of billions of individual ice and rock particles."
-  }
-};
-const LANDMARK_COLOR = '#00e5ff';
-const CONNECTION_COLOR = 'rgba(0, 229, 255, 0.25)';
-
-// Trigger a cinematic hologram spawn scale animation (Upgrade 13)
-function triggerSpawnAnimation() {
-  hudPulseAlpha = 1.0;
-  
-  if (!activeHologramGroup) return;
-  
-  // Set initial scale to 0.01 for entry transition
-  activeHologramGroup.scale.set(0.01, 0.01, 0.01);
-  
-  let currentAnimScale = 0.01;
-  const interval = setInterval(() => {
-    if (!starkOSRunning || !activeHologramGroup) {
-      clearInterval(interval);
-      return;
-    }
-    
-    currentAnimScale += 0.08;
-    if (currentAnimScale >= 1.0) {
-      currentAnimScale = 1.0;
-      activeHologramGroup.scale.set(1.0, 1.0, 1.0);
-      clearInterval(interval);
-    } else {
-      activeHologramGroup.scale.set(currentAnimScale, currentAnimScale, currentAnimScale);
-    }
-  }, 16);
 }
